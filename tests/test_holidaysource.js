@@ -1,0 +1,124 @@
+// Where a year's holiday revenue is read from.
+//
+// It used to be the "Sales <year>" workbooks, always. Those are bank deposits
+// -- net of the processor's cut and including sales tax -- and they carry the
+// defects listed at the top of holiday-sync.js. The worst one lands exactly
+// here: Sales 2026's Sep-Dec tabs were byte-identical copies of 2025's, so a
+// Christmas refresh wrote last year's figure into this year, silently.
+//
+// From 2025 the shop keeps a day book, which is what the rest of the app
+// already treats as revenue. So a year with a day book is read from it, and
+// only the years before it fall back to a workbook.
+//
+// The rule is per YEAR and never mixed inside one, because the two sources are
+// different measures and a seam between them would run straight through the
+// year-on-year comparison this page exists to make.
+const F = require('./fixtures');
+const vm = require('vm');
+
+function app(appData) {
+  const sb = F.sandbox({ setTimeout: () => 0 });
+  sb.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+  vm.createContext(sb);
+  vm.runInContext(F.src(['config.js', 'utils.js', 'ledger.js', 'holiday-sync.js']), sb, { filename: 'bb.js' });
+  sb.__A__ = appData || { years: [2026], activeYear: 2026, transactions: {}, dailySales: {} };
+  vm.runInContext('appData = __A__;', sb);
+  return sb;
+}
+const get = (sb, e) => vm.runInContext(e, sb);
+const fail = [];
+const t = (l, c, d) => { if (!c) fail.push(l); console.log('  ' + (c ? 'PASS' : 'FAIL') + '  ' + l + (d !== undefined ? '  [' + d + ']' : '')); };
+
+// A year's worth of day-book days, n per month, each one sale of `each`.
+function book(year, perMonth, each) {
+  const ds = {};
+  for (let m = 0; m < 12; m++) {
+    const days = {};
+    for (let d = 1; d <= perMonth; d++) days[String(d)] = { fn: { s: each, t: 0, x: each } };
+    ds[year + '-' + m] = days;
+  }
+  return ds;
+}
+
+console.log('which source a year uses');
+{
+  const sb = app({ years: [2026], transactions: {}, dailySales: Object.assign(book(2026, 25, 100), book(2025, 25, 100)) });
+  t('a year with a day book reads from it', get(sb, 'holidayYearSource(2026)') === 'daybook');
+  t('and so does the year before', get(sb, 'holidayYearSource(2025)') === 'daybook');
+  t('a year with no day book falls back to the workbook', get(sb, 'holidayYearSource(2024)') === 'sheets');
+
+  // The floor exists for this: one stray entry in an old year must not flip
+  // the source and leave that year's workbook unreachable.
+  const sb2 = app({ years: [2024], transactions: {}, dailySales: { '2024-3': { '7': { fn: { s: 100 } } } } });
+  t('one stray day does not flip an old year', get(sb2, 'holidayYearSource(2024)') === 'sheets',
+    get(sb2, 'hsDayBookDays(2024)') + ' days');
+
+  const sb3 = app({ years: [2024], transactions: {}, dailySales: {} });
+  t('no day book at all is 0 days', get(sb3, 'hsDayBookDays(2024)') === 0);
+  t('and a missing dailySales does not throw', get(app({ years: [2024], transactions: {} }), 'hsDayBookDays(2024)') === 0);
+}
+
+console.log('\nturning the day book into daily totals');
+{
+  const sb = app({ years: [2026], transactions: {}, dailySales: { '2026-1': {
+    // Several channels on one day: the holiday figure is all of them.
+    '14': { fn: { s: 1000, t: 83.75, x: 1000 }, cash: { s: 250 }, epx: { s: 125.5 }, _tips: 40 },
+    // A day the shop opened and sold nothing is DATA, not a gap.
+    '15': { fn: { s: 0, t: 0, x: 0 } }
+  } } });
+  const daily = get(sb, 'hsDailyFromDayBook(2026)');
+  t('channels are summed', daily['2026-02-14'] === 1375.5, daily['2026-02-14']);
+  // Tips are not a sale, and tax is not revenue -- `s` is already tax-exclusive.
+  t('tips are excluded', daily['2026-02-14'] !== 1415.5);
+  t('tax is excluded', daily['2026-02-14'] !== 1459.25);
+  t('a zero day is present, not missing', daily['2026-02-15'] === 0);
+  t('a day the shop was closed is absent', daily['2026-02-16'] === undefined);
+  // The store keys months 0-indexed; the dates have to come out as real ISO.
+  t('month 1 becomes February', Object.keys(daily).every(k => k.startsWith('2026-02')),
+    Object.keys(daily).join(','));
+}
+
+console.log('\nthe window maths is unchanged by the new source');
+{
+  // Valentine's 2026 is the 7 days to 14 Feb. $100 a day on the 25 days this
+  // fixture records means the 8th to the 14th are all present.
+  const sb = app({ years: [2026], transactions: {}, dailySales: book(2026, 25, 100) });
+  const daily = get(sb, 'hsDailyFromDayBook(2026)');
+  const w = get(sb, 'JSON.parse(JSON.stringify(holidayWindowsFor(2026).map(x=>({key:x.key,from:hsIso(x.from),to:hsIso(x.to)}))))');
+  const val = w.find(x => x.key === '2026-1');
+  t("Valentine's window ends on the 14th", val.to === '2026-02-14', val.to);
+  const days = [];
+  for (let d = new Date(val.from); d <= new Date(val.to); d = new Date(d.getTime() + 864e5)) days.push(d.toISOString().slice(0, 10));
+  const present = days.filter(k => daily[k] !== undefined);
+  t('seven days in the window', days.length === 7, days.length);
+  t('and the day book covers them', present.length === 7, present.length);
+  t('totalling $700', present.reduce((s, k) => s + daily[k], 0) === 700);
+}
+
+console.log('\na day-book year needs no Google');
+{
+  // The workbook path asks for a token and a sheet id and refuses without
+  // them. A day-book year is read from data already in hand, so it has to work
+  // signed out -- otherwise this page stops working whenever the token lapses.
+  const sb = app({ years: [2026], transactions: {}, dailySales: book(2026, 25, 100), holidays: {} });
+  const notes = [];
+  vm.runInContext('accessToken = null; renderHolidayPanel = function(){}; notify = function(m,bad){ __N__.push({m:m,bad:bad}); };', sb);
+  sb.__N__ = notes;
+  vm.runInContext('getSalesSheetId = function(){ return ""; };', sb);   // no workbook configured
+  const done = vm.runInContext('refreshHolidaysFromSheets(2026)', sb);
+  return Promise.resolve(done).then(() => {
+    const ref = get(sb, 'holidayRefresh && JSON.parse(JSON.stringify(holidayRefresh))');
+    t('it did not refuse for want of a sign-in',
+      !notes.some(n => /sign in/i.test(n.m)), notes.map(n => n.m).join(' | '));
+    t('it did not refuse for want of a workbook',
+      !notes.some(n => /workbook/i.test(n.m)), notes.map(n => n.m).join(' | '));
+    t('a refresh is waiting to be confirmed', !!ref);
+    t('and it says it came from the day book', ref && ref.source === 'daybook', ref && ref.source);
+    t('with a row per holiday', ref && ref.rows.length === 5, ref && ref.rows.length);
+    // Nothing may be written before the owner presses Apply.
+    t('nothing was saved yet', Object.keys(get(sb, 'appData.holidays')).length === 0);
+
+    console.log(fail.length ? '\n' + fail.length + ' FAILED' : '\nall assertions passed');
+    process.exit(fail.length ? 1 : 0);
+  });
+}

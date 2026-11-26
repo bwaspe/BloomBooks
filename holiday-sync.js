@@ -210,26 +210,94 @@ async function readSalesWorkbook(sheetId, year, problems) {
 }
 
 // ---- the refresh ------------------------------------------
-let holidayRefresh = null;   // { year, rows:[], problems:[] } awaiting confirmation
+// ---- the day book as a source -----------------------------
+// From 2025 the shop keeps its own day book, and for this page it is a better
+// source than the Sales workbooks in every way that matters: it is what the
+// rest of the app already treats as revenue, it is tax-exclusive and gross of
+// processor fees, and it has none of the defects listed at the top of this
+// file. The worst of those bites exactly here -- Sales 2026's Sep-Dec tabs
+// were copies of 2025's, so refreshing Christmas from the workbook wrote last
+// year's figure into this year without saying so.
+//
+// NOTE THE TWO ARE NOT THE SAME MEASURE. The workbooks are bank deposits --
+// net of the processor's cut and including the sales tax the customer paid --
+// while the day book is neither. Reading one year from each would put a seam
+// through the only comparison this page exists to make, so the source is
+// decided per YEAR and shown on screen, never mixed inside one.
+//
+// Which source a year uses is derived, not hardcoded, so it keeps working as
+// years pass. The floor is high enough that a stray entry in an old year
+// cannot flip it to the day book and leave the workbook unreachable.
+const HS_DAYBOOK_MIN_DAYS = 60;
+
+function hsDayBookDays(year) {
+  if (typeof appData === 'undefined' || !appData || !appData.dailySales) return 0;
+  let n = 0;
+  for (let m = 0; m < 12; m++) n += Object.keys(appData.dailySales[year + '-' + m] || {}).length;
+  return n;
+}
+
+function holidayYearSource(year) {
+  return hsDayBookDays(year) >= HS_DAYBOOK_MIN_DAYS ? 'daybook' : 'sheets';
+}
+
+// The same { 'YYYY-MM-DD': total } shape readSalesWorkbook returns, so the
+// windowing, the skip rules and the confirmation step all work unchanged
+// whichever source produced it.
+//
+// A day the shop was closed is simply absent, exactly as it is in a workbook,
+// so the "days 5/7" column keeps meaning what it meant. A day recorded as zero
+// is present and counts as zero -- that is data, not a gap.
+function hsDailyFromDayBook(year) {
+  const daily = {};
+  const pad = n => String(n).padStart(2, '0');
+  for (let m = 0; m < 12; m++) {
+    const month = (appData.dailySales || {})[year + '-' + m] || {};
+    Object.keys(month).forEach(d => {
+      const rec = month[d] || {};
+      let sales = 0;
+      Object.keys(rec).forEach(ch => {
+        if (ch.charAt(0) === '_') return;          // _tips is not a sale
+        const v = rec[ch];
+        if (v && typeof v === 'object') sales += (Number(v.s) || 0);
+      });
+      daily[year + '-' + pad(m + 1) + '-' + pad(d)] = Math.round(sales * 100) / 100;
+    });
+  }
+  return daily;
+}
+
+let holidayRefresh = null;   // { year, source, rows:[], problems:[] } awaiting confirmation
 
 async function refreshHolidaysFromSheets(year) {
   year = parseInt(year, 10);
-  if (!accessToken) { notify('Sign in to sync first', true); return; }
-  const sheetId = getSalesSheetId(year);
-  if (!sheetId) { notify(`No Sales workbook set for ${year}`, true); return; }
+  const source = holidayYearSource(year);
 
-  holidayRefresh = { year, rows: [], problems: [], loading: true };
+  // Only the workbook path needs Google. A day-book year is read from data
+  // already in hand, so it works signed out and offline.
+  let sheetId = null;
+  if (source === 'sheets') {
+    if (!accessToken) { notify('Sign in to sync first', true); return; }
+    sheetId = getSalesSheetId(year);
+    if (!sheetId) { notify(`No Sales workbook set for ${year}`, true); return; }
+  }
+
+  holidayRefresh = { year, source, rows: [], problems: [], loading: true };
   renderHolidayPanel();
 
   const problems = [];
   let daily;
-  try {
-    ({ daily } = await readSalesWorkbook(sheetId, year, problems));
-  } catch (e) {
-    holidayRefresh = null;
-    renderHolidayPanel();
-    notify('Could not read that workbook: ' + describeSheetError(e), true);
-    return;
+  if (source === 'daybook') {
+    daily = hsDailyFromDayBook(year);
+  } else {
+    try {
+      ({ daily } = await readSalesWorkbook(sheetId, year, problems));
+    } catch (e) {
+      holidayRefresh = null;
+      renderHolidayPanel();
+      notify('Could not read that workbook: ' + describeSheetError(e), true);
+      return;
+    }
   }
 
   // Only whole, finished windows. Christmas read on the 10th of December would
@@ -247,7 +315,7 @@ async function refreshHolidaysFromSheets(year) {
 
     let skip = null;
     if (w.to.getTime() >= todayUtc) skip = 'not finished yet';
-    else if (!present.length) skip = 'no data in the workbook';
+    else if (!present.length) skip = source === 'daybook' ? 'no days recorded' : 'no data in the workbook';
 
     rows.push({
       key: w.key, label: w.label, total: Math.round(total * 100) / 100, current,
@@ -257,7 +325,10 @@ async function refreshHolidaysFromSheets(year) {
     });
   }
 
-  holidayRefresh = { year, rows, problems, loading: false };
+  // `source` has to be carried through to here, not just set while loading:
+  // the confirmation panel names it, and a figure nobody can trace back to a
+  // source is the thing this page has always been bad at.
+  holidayRefresh = { year, source, rows, problems, loading: false };
   renderHolidayPanel();
 }
 
@@ -287,13 +358,25 @@ function holidaySetupHtml() {
   const years = (appData.years || []).slice().sort((a, b) => b - a);
   return `
     <div class="staging-area" style="margin-bottom:16px">
-      <h3>Refresh from the Sales sheets</h3>
+      <h3>Refresh the holiday figures</h3>
       <p style="color:var(--mist);font-size:0.78rem;margin-bottom:12px">
-        Totals the daily figures in each “Sales &lt;year&gt;” workbook into the windows below.
-        Paste the workbook’s link once per year. Nothing is written until you approve it.
+        Totals each holiday window from your day book. Years before the day book are read from
+        that year’s “Sales &lt;year&gt;” workbook instead — paste its link once.
+        Nothing is written until you approve it.
       </p>
       <div style="display:flex;flex-direction:column;gap:8px">
         ${years.map(y => {
+          // Which source a year uses is stated here rather than inferred, so a
+          // figure can always be traced back to where it came from.
+          if (holidayYearSource(y) === 'daybook') {
+            return `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <strong style="width:52px">${y}</strong>
+              <span style="flex:1;min-width:200px;font-size:0.78rem;color:var(--mist)">
+                from your day book — ${hsDayBookDays(y)} days recorded</span>
+              <button class="btn btn-primary btn-sm"
+                onclick="refreshHolidaysFromSheets(${y})">Refresh ${y}</button>
+            </div>`;
+          }
           const id = getSalesSheetId(y);
           return `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <strong style="width:52px">${y}</strong>
@@ -311,14 +394,19 @@ function holidaySetupHtml() {
 function holidayRefreshHtml() {
   if (!holidayRefresh) return '';
   if (holidayRefresh.loading) {
-    return `<div class="staging-area" style="margin-bottom:16px"><h3>Reading Sales ${holidayRefresh.year}…</h3></div>`;
+    return `<div class="staging-area" style="margin-bottom:16px"><h3>Reading ${
+      holidayRefresh.source === 'daybook' ? 'the day book for ' + holidayRefresh.year
+                                          : 'Sales ' + holidayRefresh.year}…</h3></div>`;
   }
-  const { year, rows, problems } = holidayRefresh;
+  const { year, rows, problems, source } = holidayRefresh;
+  // Named in the heading because the two sources are different measures: the
+  // day book is tax-exclusive and gross of fees, a workbook is bank deposits.
+  const from = source === 'daybook' ? `Day book ${year}` : `Sales ${year}`;
   const changes = rows.filter(r => !r.skip && r.total !== r.current).length;
 
   return `
     <div class="staging-area" style="margin-bottom:16px;border:2px solid var(--accent2)">
-      <h3>Sales ${year} — what this would write</h3>
+      <h3>${from} — what this would write</h3>
       <div style="margin:-4px 0 12px;padding:8px 10px;border-radius:6px;background:var(--blue-light);
                   font-size:0.78rem;color:var(--ink)">
         <strong>Nothing has been saved yet.</strong> Press <em>Apply</em> at the bottom to write these figures.
