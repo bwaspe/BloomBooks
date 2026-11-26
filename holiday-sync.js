@@ -45,18 +45,87 @@ const hsIso = d => d.toISOString().slice(0, 10);
 
 // The windows, per the owner's rules: a week up to and including each holiday,
 // except Thanksgiving (Mon-Thu of that week) and Christmas (all of December).
+//
+// Those are DEFAULTS. The buying side has always been adjustable -- when the
+// flowers land differs every year and the owner is the one who knows -- and
+// the selling side is no different: a late Easter, a snowed-off weekend or a
+// Christmas that really started in November all move the days that earned the
+// money. A date set here beats the rule, and is stored per holiday per year,
+// keyed the way the figures already are.
+const HS_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function holidayRevOverride(key) {
+  const set = (typeof appData !== 'undefined' && appData && appData.holidayRev) || {};
+  const v = set[key];
+  if (!v || typeof v !== 'object') return null;
+  const from = HS_DATE_RE.test(v.from || '') ? v.from : null;
+  const to = HS_DATE_RE.test(v.to || '') ? v.to : null;
+  // A half-set override is not a window. Ignoring it keeps the default rather
+  // than inventing an end date the owner never chose.
+  return from && to && from <= to ? { from, to } : null;
+}
+
 function holidayWindowsFor(y) {
   const valentine = new Date(Date.UTC(y, 1, 14));
   const easter = easterSunday(y);
   const mother = nthWeekdayOf(y, 4, 0, 2);
   const thanks = nthWeekdayOf(y, 10, 4, 4);
-  return [
+  const base = [
     { key: `${y}-1`,  label: "Valentine's Day", from: hsAddDays(valentine, -6), to: valentine },
     { key: `${y}-3`,  label: 'Easter',          from: hsAddDays(easter, -6),    to: easter },
     { key: `${y}-4`,  label: "Mother's Day",    from: hsAddDays(mother, -6),    to: mother },
     { key: `${y}-10`, label: 'Thanksgiving',    from: hsAddDays(thanks, -3),    to: thanks },
     { key: `${y}-11`, label: 'Christmas',       from: new Date(Date.UTC(y, 11, 1)), to: new Date(Date.UTC(y, 11, 31)) },
   ];
+  return base.map(w => {
+    const o = holidayRevOverride(w.key);
+    return o ? { ...w, from: new Date(o.from + 'T00:00:00Z'), to: new Date(o.to + 'T00:00:00Z'), set: true }
+             : { ...w, set: false };
+  });
+}
+
+// Setting one half at a time has to be possible -- the owner types into one
+// date box and then the other -- so a half-finished pair is stored and simply
+// ignored by holidayRevOverride until both ends are valid.
+function setHolidayWindow(year, month, which, value) {
+  if (typeof appData === 'undefined') return;
+  if (!appData.holidayRev) appData.holidayRev = {};
+  const key = `${year}-${month}`;
+  const cur = appData.holidayRev[key] && typeof appData.holidayRev[key] === 'object'
+    ? appData.holidayRev[key] : {};
+  const v = String(value || '').trim();
+  const def = holidayDefaultWindow(year, month);
+  const next = Object.assign({}, cur);
+  if (HS_DATE_RE.test(v)) next[which] = v;
+  else delete next[which];
+  // Typing only one end is the common case, so seed the other from the rule
+  // instead of leaving the override inert and the owner wondering why nothing
+  // moved.
+  if (next.from && !next.to && def) next.to = def.to;
+  if (next.to && !next.from && def) next.from = def.from;
+  if (!next.from && !next.to) delete appData.holidayRev[key];
+  else appData.holidayRev[key] = next;
+  saveData();
+  if (typeof renderHolidayPanel === 'function') renderHolidayPanel();
+}
+
+function resetHolidayWindow(year, month) {
+  if (typeof appData === 'undefined' || !appData.holidayRev) return;
+  delete appData.holidayRev[`${year}-${month}`];
+  saveData();
+  if (typeof renderHolidayPanel === 'function') renderHolidayPanel();
+}
+
+// The rule's answer, ignoring any override -- what "reset" goes back to, and
+// what a half-set override is completed from.
+function holidayDefaultWindow(year, month) {
+  const saved = (typeof appData !== 'undefined' && appData && appData.holidayRev) || {};
+  const key = `${year}-${month}`;
+  const had = saved[key];
+  if (had) delete saved[key];
+  const w = holidayWindowsFor(year).find(x => x.key === key);
+  if (had) saved[key] = had;
+  return w ? { from: hsIso(w.from), to: hsIso(w.to) } : null;
 }
 
 const HS_MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -81,6 +150,45 @@ function holidayWindowLabel(year, month) {
   if (fm === tm && fd === 1 && td === lastOfMonth) return 'all of ' + HS_MON[tm];
   return fm === tm ? `${HS_MON[fm]} ${fd}–${td}`
                    : `${HS_MON[fm]} ${fd} – ${HS_MON[tm]} ${td}`;
+}
+
+// Which cell is being edited. The revenue table is holidays by years, so
+// giving every cell two permanent date boxes would put forty of them on the
+// page; one cell opens at a time instead.
+let hsEditWin = null;
+
+function hsToggleWindowEdit(key) {
+  hsEditWin = (hsEditWin === key ? null : key);
+  if (typeof renderHolidayPanel === 'function') renderHolidayPanel();
+}
+
+// Under a figure: the days it covers, and a way to change them.
+function holidayWindowCellHtml(year, month) {
+  if (month === -1) return '';                       // "Other" has no window
+  const key = `${year}-${month}`;
+  const w = holidayWindowsFor(year).find(x => x.key === key);
+  if (!w) return '';
+  const set = !!w.set;
+
+  if (hsEditWin !== key) {
+    return `<div style="font-size:0.66rem;margin-top:3px">
+      <a href="#" onclick="hsToggleWindowEdit('${key}');return false"
+         style="color:${set ? 'var(--link)' : 'var(--mist)'};text-decoration:none;border-bottom:1px dotted currentColor"
+         title="Change the days this figure covers">${escHtml(holidayWindowLabel(year, month))}</a>${
+      set ? ' <span style="color:var(--link)" title="Not the usual window">*</span>' : ''}</div>`;
+  }
+  const box = (which, val, extra) => `<input type="date" value="${escHtml(val)}" ${extra}
+    onchange="setHolidayWindow(${year}, ${month}, '${which}', this.value)"
+    style="font-size:0.62rem;padding:0 2px;width:108px">`;
+  return `<div style="font-size:0.66rem;margin-top:3px;display:flex;flex-direction:column;gap:2px">
+    ${box('from', hsIso(w.from), `max="${hsIso(w.to)}"`)}
+    ${box('to', hsIso(w.to), `min="${hsIso(w.from)}"`)}
+    <span>
+      ${set ? `<a href="#" onclick="resetHolidayWindow(${year}, ${month});return false"
+                 style="color:var(--mist)">reset</a> · ` : ''}
+      <a href="#" onclick="hsToggleWindowEdit('${key}');return false" style="color:var(--mist)">done</a>
+    </span>
+  </div>`;
 }
 
 // ---- config -----------------------------------------------

@@ -115,6 +115,92 @@ console.log('\nthe window is shown against the figure');
   t('"Other" has no window', lab(2026, -1) === '');
 }
 
+console.log('\nthe revenue window can be overridden');
+{
+  // The buying side has always been adjustable; the selling side was fixed.
+  // A late Easter or a snowed-off weekend moves the days that earned the money.
+  const sb = app({ years: [2026], transactions: {}, dailySales: {}, holidayRev: {} });
+  vm.runInContext('saveData = function(){}; renderHolidayPanel = function(){};', sb);
+  const lab = (y, m) => get(sb, `holidayWindowLabel(${y}, ${m})`);
+
+  t('Christmas starts on the rule', lab(2026, 11) === 'all of Dec', lab(2026, 11));
+  get(sb, "setHolidayWindow(2026, 11, 'from', '2026-11-15')");
+  // Typing one end only must still take effect -- the other comes from the
+  // rule, or the override would sit there doing nothing.
+  t('setting one end seeds the other', lab(2026, 11) === 'Nov 15 – Dec 31', lab(2026, 11));
+  get(sb, "setHolidayWindow(2026, 11, 'to', '2026-12-24')");
+  t('and then both hold', lab(2026, 11) === 'Nov 15 – Dec 24', lab(2026, 11));
+  t('the window reports itself as set',
+    get(sb, "holidayWindowsFor(2026).find(w=>w.key==='2026-11').set") === true);
+
+  // A backwards or half-typed pair is not a window; keeping the rule beats
+  // inventing a range nobody chose.
+  get(sb, "appData.holidayRev['2026-11'] = { from: '2026-12-31', to: '2026-12-01' }");
+  t('a backwards pair falls back to the rule', lab(2026, 11) === 'all of Dec', lab(2026, 11));
+  get(sb, "appData.holidayRev['2026-11'] = { from: 'not-a-date', to: '2026-12-24' }");
+  t('and so does a malformed one', lab(2026, 11) === 'all of Dec', lab(2026, 11));
+
+  get(sb, "setHolidayWindow(2026, 1, 'from', '2026-02-01')");
+  t("Valentine's can move too", lab(2026, 1) === 'Feb 1–14', lab(2026, 1));
+  get(sb, 'resetHolidayWindow(2026, 1)');
+  t('reset goes back to the rule', lab(2026, 1) === 'Feb 8–14', lab(2026, 1));
+  t('and clears the stored override',
+    get(sb, "JSON.stringify(appData.holidayRev['2026-1'] || null)") === 'null');
+}
+
+console.log('\nand the refresh honours it');
+{
+  // The whole point: a changed window has to change the figure, not just the
+  // caption under it.
+  const sb = app({ years: [2026], transactions: {}, dailySales: book(2026, 28, 100), holidays: {}, holidayRev: {} });
+  vm.runInContext('saveData = function(){}; renderHolidayPanel = function(){}; accessToken = null; notify = function(){};', sb);
+  const totalFor = async () => {
+    await vm.runInContext('refreshHolidaysFromSheets(2026)', sb);
+    return get(sb, "holidayRefresh.rows.find(r=>r.key==='2026-1').total");
+  };
+  return totalFor().then(async before => {
+    t("Valentine's week is 7 days at $100", before === 700, before);
+    get(sb, "setHolidayWindow(2026, 1, 'from', '2026-02-01')");
+    const after = await totalFor();
+    // 1-14 Feb, but the fixture only records the first 28 of each month, so
+    // all 14 days are present.
+    t('a wider window totals more', after === 1400, after);
+  }).then(() => runRest());
+}
+
+function runRest() {
+console.log('\nthe buying window end can be overridden');
+{
+  const sb = app({ years: [2026], transactions: {}, dailySales: {}, holidayBuy: {}, holidayBuyEnd: {} });
+  // hcWindow lives in reports.js and reads the override cost-tracker.js owns,
+  // so the pair has to be exercised together.
+  vm.runInContext(F.src(['cost-tracker.js', 'reports.js']), sb, { filename: 'ct.js' });
+  vm.runInContext('saveData = function(){}; renderHolidayPanel = function(){};', sb);
+
+  t('it defaults to the holiday itself',
+    get(sb, 'ctHolidayBuyEnd(2026, 11)') === '2026-12-25', get(sb, 'ctHolidayBuyEnd(2026, 11)'));
+  // The Christmas mismatch: revenue ran to the 31st while buying stopped on
+  // the 25th, so the last week of sales carried no cost.
+  get(sb, "ctSetHolidayBuyEnd(2026, 11, '2026-12-31')");
+  t('and takes an override', get(sb, 'ctHolidayBuyEnd(2026, 11)') === '2026-12-31');
+  t('which the cost window picks up',
+    get(sb, 'JSON.stringify(hcWindow(2026, 11))').indexOf('2026-12-31') > 0,
+    get(sb, 'JSON.stringify(hcWindow(2026, 11))'));
+  t('and it says so', get(sb, 'hcWindow(2026, 11).endSet') === true);
+  get(sb, "ctSetHolidayBuyEnd(2026, 11, '')");
+  t('clearing it returns to the holiday', get(sb, 'ctHolidayBuyEnd(2026, 11)') === '2026-12-25');
+  // The start override is stored separately and must be untouched by any of
+  // this -- it already holds dates the owner set.
+  get(sb, "ctSetHolidayBuyStart(2026, 11, '2026-12-01')");
+  get(sb, "ctSetHolidayBuyEnd(2026, 11, '2026-12-31')");
+  const w = get(sb, 'JSON.parse(JSON.stringify(hcWindow(2026, 11)))');
+  t('start and end are both honoured', w.from === '2026-12-01' && w.to === '2026-12-31',
+    w.from + ' to ' + w.to);
+  t('and neither map clobbers the other',
+    get(sb, "appData.holidayBuy['2026-11']") === '2026-12-01' &&
+    get(sb, "appData.holidayBuyEnd['2026-11']") === '2026-12-31');
+}
+
 console.log('\na day-book year needs no Google');
 {
   // The workbook path asks for a token and a sheet id and refuses without
@@ -141,4 +227,5 @@ console.log('\na day-book year needs no Google');
     console.log(fail.length ? '\n' + fail.length + ' FAILED' : '\nall assertions passed');
     process.exit(fail.length ? 1 : 0);
   });
+}
 }

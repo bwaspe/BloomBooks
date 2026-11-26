@@ -360,9 +360,15 @@ const HOLIDAYS = [
 
 function hcWindow(year, month) {
   if (typeof ctHolidayDayIso !== 'function') return null;
-  const to = ctHolidayDayIso(year, month);
+  const to = typeof ctHolidayBuyEnd === 'function'
+    ? ctHolidayBuyEnd(year, month) : ctHolidayDayIso(year, month);
   const from = ctHolidayBuyStart(year, month);
-  return to && from ? { from, to, set: !!((appData.holidayBuy || {})[`${year}-${month}`]) } : null;
+  const key = `${year}-${month}`;
+  return to && from ? {
+    from, to,
+    set: !!((appData.holidayBuy || {})[key]),
+    endSet: !!((appData.holidayBuyEnd || {})[key])
+  } : null;
 }
 
 // Invoices dated into the window, and what they were for.
@@ -797,7 +803,12 @@ function hcCostHtml() {
                            onchange="ctSetHolidayBuyStart(${r.yr}, ${r.h.month}, this.value)"
                            style="font-size:0.66rem;padding:0 2px"
                            title="When the flowers for this holiday actually started arriving">
-                    to ${r.w.to}${r.w.set ? '' : ' <span style="opacity:.7">(default)</span>'}
+                    to
+                    <input type="date" value="${escHtml(r.w.to)}" min="${escHtml(r.w.from)}"
+                           onchange="ctSetHolidayBuyEnd(${r.yr}, ${r.h.month}, this.value)"
+                           style="font-size:0.66rem;padding:0 2px"
+                           title="When the buying for this holiday stopped">
+                    ${r.w.set || r.w.endSet ? '' : '<span style="opacity:.7">(default)</span>'}
                   </div></td>
                 <td style="text-align:right">${r.rev ? fmt(r.rev) : '—'}</td>
                 <td style="text-align:right">${invTot ? fmt(invTot) : '—'}
@@ -904,15 +915,14 @@ function renderHolidayPanel() {
               ${appData.years.map(yr => {
                 const key = `${yr}-${h.month !== -1 ? h.month : 'other'}`;
                 const val = appData.holidays[key] || 0;
-                // The days the figure covers, against the figure. Easter,
-                // Mother's Day and Thanksgiving move, so this is per year, not
-                // per holiday. "Other" has no window and gets none.
-                const win = h.month !== -1 && typeof holidayWindowLabel === 'function'
-                  ? holidayWindowLabel(yr, h.month) : '';
+                // The days the figure covers, against the figure, and editable
+                // there. Easter, Mother's Day and Thanksgiving move, so this is
+                // per year, not per holiday. "Other" has no window and gets none.
+                const win = typeof holidayWindowCellHtml === 'function'
+                  ? holidayWindowCellHtml(yr, h.month) : '';
                 return `<td><input type="number" value="${val}" step="0.01" min="0"
                   style="width:90px;background:var(--border);border:1px solid var(--blue-light);border-radius:4px;padding:4px;font-family:Inter,sans-serif;font-size:0.8rem"
-                  onchange="saveHoliday('${key}', this.value)">
-                  ${win ? `<div style="font-size:0.66rem;color:var(--mist);margin-top:3px">${escHtml(win)}</div>` : ''}</td>`;
+                  onchange="saveHoliday('${key}', this.value)">${win}</td>`;
               }).join('')}
             </tr>`).join('')}
           <tr style="font-weight:600;border-top:2px solid var(--blue-light)">

@@ -1825,6 +1825,31 @@ function ctHolidayBuyStart(year, month) {
   return ctIsoOf(new Date(day + 'T00:00:00Z').getTime() - CT_DEFAULT_BUY_DAYS * 864e5);
 }
 
+// The end was pinned to the holiday itself, which is right for the four that
+// are a single day and wrong for Christmas: revenue runs to 31 December while
+// buying stopped on the 25th, so the last week of sales carried no cost and
+// Christmas read cheaper than it was.
+//
+// Kept in its own map rather than folded into holidayBuy, which already holds
+// a bare date string per key. Migrating that to an object would rewrite data
+// the owner has already set, to save one map.
+function ctHolidayBuyEnd(year, month) {
+  const set = (typeof appData !== 'undefined' && appData.holidayBuyEnd) || {};
+  const override = set[`${year}-${month}`];
+  if (override && /^\d{4}-\d{2}-\d{2}$/.test(override)) return override;
+  return ctHolidayDayIso(year, month);
+}
+
+function ctSetHolidayBuyEnd(year, month, val) {
+  if (typeof appData === 'undefined') return;
+  if (!appData.holidayBuyEnd) appData.holidayBuyEnd = {};
+  const v = String(val || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(v)) appData.holidayBuyEnd[`${year}-${month}`] = v;
+  else delete appData.holidayBuyEnd[`${year}-${month}`];
+  saveData();
+  if (typeof renderHolidayPanel === 'function') renderHolidayPanel();
+}
+
 function ctSetHolidayBuyStart(year, month, val) {
   if (typeof appData === 'undefined') return;
   if (!appData.holidayBuy) appData.holidayBuy = {};
