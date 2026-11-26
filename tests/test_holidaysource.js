@@ -95,6 +95,26 @@ console.log('\nthe window maths is unchanged by the new source');
   t('totalling $700', present.reduce((s, k) => s + daily[k], 0) === 700);
 }
 
+console.log('\nthe window is shown against the figure');
+{
+  // It used to appear only while a refresh was pending -- the moment you are
+  // deciding whether to ACCEPT a number, not reading one. The cost side has
+  // shown "buying from X to Y" on its row all along.
+  const sb = app({ years: [2026], transactions: {}, dailySales: {} });
+  const lab = (y, m) => get(sb, `holidayWindowLabel(${y}, ${m})`);
+
+  t("Valentine's reads as one month", lab(2026, 1) === 'Feb 8–14', lab(2026, 1));
+  t('Thanksgiving is Mon to Thu of its week', lab(2026, 10) === 'Nov 23–26', lab(2026, 10));
+  // Christmas is the whole month; spelling the dates invites arithmetic.
+  t('Christmas says all of Dec', lab(2026, 11) === 'all of Dec', lab(2026, 11));
+  // Easter 2026 is 5 April, so its week starts in March.
+  t('a window spanning two months names both', lab(2026, 3) === 'Mar 30 – Apr 5', lab(2026, 3));
+  // It moves with the year, which is why it sits against the year's cell and
+  // not against the holiday's label.
+  t('and it differs by year', lab(2025, 3) !== lab(2026, 3), lab(2025, 3) + ' vs ' + lab(2026, 3));
+  t('"Other" has no window', lab(2026, -1) === '');
+}
+
 console.log('\na day-book year needs no Google');
 {
   // The workbook path asks for a token and a sheet id and refuses without

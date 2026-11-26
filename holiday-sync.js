@@ -59,6 +59,30 @@ function holidayWindowsFor(y) {
   ];
 }
 
+const HS_MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+// The days a figure covers, in words, for the table that shows the figure.
+// This was only ever visible while a refresh was pending, which is the wrong
+// moment: by then you are deciding whether to accept a number rather than
+// reading one. The cost side has shown "buying from X to Y" on its row all
+// along, so the revenue side looked like it had no window at all.
+//
+// The window moves with the year -- Easter, Mother's Day and Thanksgiving are
+// all computed -- so it belongs against each year's cell, not the holiday's
+// label.
+function holidayWindowLabel(year, month) {
+  const w = holidayWindowsFor(year).find(x => x.key === `${year}-${month}`);
+  if (!w) return '';
+  const fm = w.from.getUTCMonth(), fd = w.from.getUTCDate();
+  const tm = w.to.getUTCMonth(), td = w.to.getUTCDate();
+  // Christmas is the whole month. "Dec 1-31" invites the reader to check the
+  // arithmetic; "all of Dec" is the fact they were after.
+  const lastOfMonth = new Date(Date.UTC(year, tm + 1, 0)).getUTCDate();
+  if (fm === tm && fd === 1 && td === lastOfMonth) return 'all of ' + HS_MON[tm];
+  return fm === tm ? `${HS_MON[fm]} ${fd}–${td}`
+                   : `${HS_MON[fm]} ${fd} – ${HS_MON[tm]} ${td}`;
+}
+
 // ---- config -----------------------------------------------
 // Accepts a full Google Sheets URL or a bare id, so the browser address bar
 // can just be pasted in.

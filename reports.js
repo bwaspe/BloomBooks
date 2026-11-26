@@ -886,7 +886,7 @@ function renderHolidayPanel() {
   });
 
   el.innerHTML = `
-    <p style="color:var(--mist);font-size:0.8rem;margin-bottom:16px">Enter the revenue you earned specifically from each holiday, or pull it straight from the Sales sheets below. This helps you understand how dependent your business is on key dates.</p>
+    <p style="color:var(--mist);font-size:0.8rem;margin-bottom:16px">Enter the revenue you earned specifically from each holiday, or pull it from your day book below. The days each figure covers are shown under it. This helps you understand how dependent your business is on key dates.</p>
     ${holidaySetupHtml()}
     ${holidayRefreshHtml()}
     <div class="ledger-wrap">
@@ -904,9 +904,15 @@ function renderHolidayPanel() {
               ${appData.years.map(yr => {
                 const key = `${yr}-${h.month !== -1 ? h.month : 'other'}`;
                 const val = appData.holidays[key] || 0;
+                // The days the figure covers, against the figure. Easter,
+                // Mother's Day and Thanksgiving move, so this is per year, not
+                // per holiday. "Other" has no window and gets none.
+                const win = h.month !== -1 && typeof holidayWindowLabel === 'function'
+                  ? holidayWindowLabel(yr, h.month) : '';
                 return `<td><input type="number" value="${val}" step="0.01" min="0"
                   style="width:90px;background:var(--border);border:1px solid var(--blue-light);border-radius:4px;padding:4px;font-family:Inter,sans-serif;font-size:0.8rem"
-                  onchange="saveHoliday('${key}', this.value)"></td>`;
+                  onchange="saveHoliday('${key}', this.value)">
+                  ${win ? `<div style="font-size:0.66rem;color:var(--mist);margin-top:3px">${escHtml(win)}</div>` : ''}</td>`;
               }).join('')}
             </tr>`).join('')}
           <tr style="font-weight:600;border-top:2px solid var(--blue-light)">
