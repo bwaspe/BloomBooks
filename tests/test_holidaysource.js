@@ -205,8 +205,54 @@ console.log('\na figure taken from other days says so');
 
     // A holiday that was never refreshed must never warn.
     t('an untouched holiday is never stale', get(sb, 'holidayFigureStale(2026, 10)') === false);
-    return runRest2();
+    return staleClears();
   });
+}
+
+// The stale warning has to be clearable. It told the owner to refresh; if a
+// refresh that lands on the same total then offers "Nothing to apply", the
+// warning stays up for ever and the advice was a dead end. This happened.
+async function staleClears() {
+  console.log('\nand a refresh can actually clear it');
+  // Its own book, holding ONLY Thanksgiving week. Widening the window
+  // backwards over the empty days before it cannot move the total -- which is
+  // the case the bug lived in. Widening forwards would push the window end
+  // past today and the row would be skipped as unfinished instead.
+  // The year still needs enough days to count as having a day book at all,
+  // so January to October are full and only November is sparse.
+  const ds = book(2026, 26, 100);
+  ds['2026-10'] = {};
+  [23, 24, 25, 26].forEach(d => { ds['2026-10'][String(d)] = { fn: { s: 100, t: 0, x: 100 } }; });
+  const sb = app({ years: [2026], transactions: {}, dailySales: ds,
+                   holidays: {}, holidayRev: {}, holidayTakenFrom: {} });
+  vm.runInContext(F.src(['cost-tracker.js', 'reports.js']), sb, { filename: 'rep.js' });
+  vm.runInContext('saveData = function(){}; renderHolidayPanel = function(){}; accessToken = null; notify = function(){};', sb);
+
+  await vm.runInContext('refreshHolidaysFromSheets(2026)', sb);
+  get(sb, 'applyHolidayRefresh()');
+  const first = get(sb, "appData.holidays['2026-10']");
+  t('Thanksgiving applied under its own window', first === 400, first);   // 23-26 Nov
+  t('and is not stale', get(sb, 'holidayFigureStale(2026, 10)') === false);
+
+  get(sb, "setHolidayWindow(2026, 10, 'from', '2026-11-20')");
+  t('widening into empty days leaves it stale', get(sb, 'holidayFigureStale(2026, 10)') === true);
+
+  await vm.runInContext('refreshHolidaysFromSheets(2026)', sb);
+  const row = get(sb, "JSON.parse(JSON.stringify(holidayRefresh.rows.find(r=>r.key==='2026-10')))");
+  t('the refreshed total really is unchanged', row.total === first, row.total + ' vs ' + first);
+  // This used to be 0, so the button read "Nothing to apply" and the warning
+  // it told you to clear could never be cleared.
+  t('yet there is still something to apply',
+    get(sb, 'holidayRefresh.rows.filter(hsRowNeedsApply).length') === 1,
+    get(sb, 'holidayRefresh.rows.filter(hsRowNeedsApply).length'));
+  t('and the row says why', /same figure, new window/.test(get(sb, 'holidayRefreshHtml()')));
+
+  get(sb, 'applyHolidayRefresh()');
+  t('applying clears the warning', get(sb, 'holidayFigureStale(2026, 10)') === false);
+  t('records the new days', get(sb, "appData.holidayTakenFrom['2026-10'].from") === '2026-11-20',
+    get(sb, "appData.holidayTakenFrom['2026-10'].from"));
+  t('and leaves the figure alone', get(sb, "appData.holidays['2026-10']") === first);
+  return runRest2();
 }
 
 function runRest2() {

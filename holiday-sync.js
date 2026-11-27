@@ -483,14 +483,30 @@ function holidayFigureStale(year, month) {
   return hsIso(w.from) !== was.from || hsIso(w.to) !== was.to;
 }
 
+// There is something to apply when the FIGURE would move, and also when only
+// the WINDOW has -- a figure that covers different days than it used to is a
+// change worth recording even when the arithmetic lands on the same number.
+//
+// Without the second case the stale warning was a trap with no way out: moving
+// a window raised "figure is from other days -- refresh", a refresh that
+// produced the same total offered "Nothing to apply", and the warning stayed
+// up for ever. A row only counts on window alone when there IS a recorded
+// window to differ from; a figure typed by hand makes no such claim and must
+// not be nagged into a refresh it never asked for.
+function hsRowNeedsApply(r) {
+  if (r.skip) return false;
+  if (r.total !== r.current) return true;
+  const was = (appData.holidayTakenFrom || {})[r.key];
+  return !!(was && (was.from !== r.from || was.to !== r.to));
+}
+
 function applyHolidayRefresh() {
   if (!holidayRefresh) return;
   if (!appData.holidays) appData.holidays = {};
   if (!appData.holidayTakenFrom) appData.holidayTakenFrom = {};
   let n = 0;
   holidayRefresh.rows.forEach(r => {
-    if (r.skip) return;
-    if (r.total === r.current) return;
+    if (!hsRowNeedsApply(r)) return;
     appData.holidays[r.key] = r.total;
     appData.holidayTakenFrom[r.key] = { from: r.from, to: r.to };
     n++;
@@ -555,7 +571,7 @@ function holidayRefreshHtml() {
   // Named in the heading because the two sources are different measures: the
   // day book is tax-exclusive and gross of fees, a workbook is bank deposits.
   const from = source === 'daybook' ? `Day book ${year}` : `Sales ${year}`;
-  const changes = rows.filter(r => !r.skip && r.total !== r.current).length;
+  const changes = rows.filter(hsRowNeedsApply).length;
 
   return `
     <div class="staging-area" style="margin-bottom:16px;border:2px solid var(--accent2)">
@@ -576,9 +592,11 @@ function holidayRefreshHtml() {
               <td>${fmt(r.current)}</td>
               <td>${r.skip
                     ? `<span style="color:var(--mist);font-size:0.75rem">skipped — ${r.skip}</span>`
-                    : r.total === r.current
-                      ? `<span style="color:var(--mist)">unchanged</span>`
-                      : `<span class="amount-in">${fmt(r.total)}</span>`}</td>
+                    : r.total !== r.current
+                      ? `<span class="amount-in">${fmt(r.total)}</span>`
+                      : hsRowNeedsApply(r)
+                        ? `<span style="color:var(--mist);font-size:0.75rem">same figure, new window</span>`
+                        : `<span style="color:var(--mist)">unchanged</span>`}</td>
             </tr>`).join('')}
         </tbody>
       </table>
