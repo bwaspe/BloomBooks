@@ -377,10 +377,19 @@ function hcInvoiceCost(year, month) {
   if (!w || typeof ctData === 'undefined' || !ctData.invoices) return null;
   const eff = i => (i.deliveryDate || i.date || '');
   const hit = ctData.invoices.filter(i => eff(i) >= w.from && eff(i) <= w.to);
-  const byCat = {}, items = [];
+  // Grouped BOTH ways on purpose. Paid-by-supplier has always been shown, so a
+  // supplier that was invoiced but not yet paid appeared nowhere: absent from
+  // the paid list because no money had gone out, and invisible in the invoiced
+  // list because that one groups by category. Perri's $2,044.76 of Thanksgiving
+  // stock sat inside "Flowers" with nothing naming it.
+  const byCat = {}, bySupplier = {}, items = [];
   let total = 0;
   hit.forEach(inv => {
     total += inv.total || 0;
+    // From the invoice total, not the lines, so this column adds up to the
+    // Invoiced figure on the row above it.
+    const sup = inv.supplier || 'Unknown';
+    bySupplier[sup] = (bySupplier[sup] || 0) + (inv.total || 0);
     (inv.items || []).forEach(it => {
       const line = typeof ctLineTotal === 'function' ? ctLineTotal(it)
                  : (it.total != null ? it.total : (it.qty || 0) * (it.unitPrice || 0));
@@ -393,7 +402,7 @@ function hcInvoiceCost(year, month) {
     });
   });
   items.sort((a, b) => b.total - a.total);
-  return { total, byCat, items, invoices: hit.length, window: w };
+  return { total, byCat, bySupplier, items, invoices: hit.length, window: w };
 }
 
 // What actually left the bank in the same window. Independent of any invoice,
@@ -837,6 +846,15 @@ function hcCostHtml() {
                               <td style="text-align:right">${fmt(r.paid.by[v])}</td></tr>`).join('')}
                       </table>
                     </div>
+                    ${r.inv && r.inv.invoices ? `
+                    <div style="min-width:230px">
+                      <strong style="font-size:0.75rem">Invoiced, by supplier</strong>
+                      <table style="width:100%;font-size:0.74rem;margin-top:4px">
+                        ${Object.keys(r.inv.bySupplier).sort((a,b)=>r.inv.bySupplier[b]-r.inv.bySupplier[a]).map(v => `
+                          <tr><td>${escHtml(v)}</td>
+                              <td style="text-align:right">${fmt(r.inv.bySupplier[v])}</td></tr>`).join('')}
+                      </table>
+                    </div>` : ''}
                     ${r.inv && r.inv.items.length ? `
                     <div style="min-width:200px">
                       <strong style="font-size:0.75rem">Invoiced, by category</strong>
@@ -946,6 +964,10 @@ function renderHolidayPanel() {
 function saveHoliday(key, val) {
   if (!appData.holidays) appData.holidays = {};
   appData.holidays[key] = parseFloat(val) || 0;
+  // A figure typed by hand makes no claim about which days it covers, so the
+  // window it was last refreshed from no longer describes it. Clearing the
+  // record stops the cell warning about a mismatch the owner just overrode.
+  if (appData.holidayTakenFrom) delete appData.holidayTakenFrom[key];
   saveData();
   // Re-render totals row without full re-render
   renderHolidayPanel();

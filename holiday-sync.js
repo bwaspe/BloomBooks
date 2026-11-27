@@ -171,11 +171,15 @@ function holidayWindowCellHtml(year, month) {
   const set = !!w.set;
 
   if (hsEditWin !== key) {
+    // A figure taken from different days than the caption now shows is worse
+    // than no caption: it reads as a fact about the number. Say it instead.
+    const stale = holidayFigureStale(year, month);
     return `<div style="font-size:0.66rem;margin-top:3px">
       <a href="#" onclick="hsToggleWindowEdit('${key}');return false"
          style="color:${set ? 'var(--link)' : 'var(--mist)'};text-decoration:none;border-bottom:1px dotted currentColor"
          title="Change the days this figure covers">${escHtml(holidayWindowLabel(year, month))}</a>${
-      set ? ' <span style="color:var(--link)" title="Not the usual window">*</span>' : ''}</div>`;
+      set ? ' <span style="color:var(--link)" title="Not the usual window">*</span>' : ''}${
+      stale ? `<div style="color:var(--red);margin-top:1px">figure is from other days — refresh</div>` : ''}</div>`;
   }
   const box = (which, val, extra) => `<input type="date" value="${escHtml(val)}" ${extra}
     onchange="setHolidayWindow(${year}, ${month}, '${which}', this.value)"
@@ -452,6 +456,7 @@ async function refreshHolidaysFromSheets(year) {
     rows.push({
       key: w.key, label: w.label, total: Math.round(total * 100) / 100, current,
       days: present.length, of: days.length,
+      from: hsIso(w.from), to: hsIso(w.to),
       window: `${hsIso(w.from).slice(5)} to ${hsIso(w.to).slice(5)}`,
       skip
     });
@@ -464,14 +469,30 @@ async function refreshHolidaysFromSheets(year) {
   renderHolidayPanel();
 }
 
+// Which window a stored figure was actually taken from. Changing the window
+// does NOT retrospectively change a figure -- nothing is written until Apply --
+// so once the window is displayed under the number, the caption can quietly
+// start describing days the number never covered. Recording it is what lets
+// the cell say so instead.
+function holidayFigureStale(year, month) {
+  const key = `${year}-${month}`;
+  const was = (appData.holidayTakenFrom || {})[key];
+  if (!was || !was.from || !was.to) return false;          // typed by hand: no claim made
+  const w = holidayWindowsFor(year).find(x => x.key === key);
+  if (!w) return false;
+  return hsIso(w.from) !== was.from || hsIso(w.to) !== was.to;
+}
+
 function applyHolidayRefresh() {
   if (!holidayRefresh) return;
   if (!appData.holidays) appData.holidays = {};
+  if (!appData.holidayTakenFrom) appData.holidayTakenFrom = {};
   let n = 0;
   holidayRefresh.rows.forEach(r => {
     if (r.skip) return;
     if (r.total === r.current) return;
     appData.holidays[r.key] = r.total;
+    appData.holidayTakenFrom[r.key] = { from: r.from, to: r.to };
     n++;
   });
   holidayRefresh = null;

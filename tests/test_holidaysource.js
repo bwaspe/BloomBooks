@@ -169,6 +169,47 @@ console.log('\nand the refresh honours it');
 }
 
 function runRest() {
+console.log('\na figure taken from other days says so');
+{
+  // Changing the window does NOT rewrite a figure -- nothing is written until
+  // Apply. So the caption under a number can start describing days the number
+  // never covered, which is worse than no caption at all.
+  const sb = app({ years: [2026], transactions: {}, dailySales: book(2026, 28, 100),
+                   holidays: {}, holidayRev: {}, holidayTakenFrom: {} });
+  // saveHoliday lives in reports.js and clears the record holiday-sync.js
+  // writes, so the pair has to be exercised together.
+  vm.runInContext(F.src(['cost-tracker.js', 'reports.js']), sb, { filename: 'rep.js' });
+  vm.runInContext('saveData = function(){}; renderHolidayPanel = function(){}; accessToken = null; notify = function(){};', sb);
+
+  t('nothing stale before anything is applied', get(sb, 'holidayFigureStale(2026, 1)') === false);
+  return vm.runInContext('refreshHolidaysFromSheets(2026)', sb).then(() => {
+    get(sb, 'applyHolidayRefresh()');
+    t("Valentine's was written", get(sb, "appData.holidays['2026-1']") === 700,
+      get(sb, "appData.holidays['2026-1']"));
+    t('and the days it came from were recorded',
+      get(sb, "appData.holidayTakenFrom['2026-1'].from") === '2026-02-08');
+    t('so it is not stale', get(sb, 'holidayFigureStale(2026, 1)') === false);
+
+    get(sb, "setHolidayWindow(2026, 1, 'from', '2026-02-01')");
+    t('moving the window makes it stale', get(sb, 'holidayFigureStale(2026, 1)') === true);
+    t('but the figure itself is untouched until Apply',
+      get(sb, "appData.holidays['2026-1']") === 700);
+    t('and the cell says so',
+      /figure is from other days/.test(get(sb, 'holidayWindowCellHtml(2026, 1)')));
+
+    // Typing a number over it is the owner overriding the whole question.
+    get(sb, "saveHoliday('2026-1', '1234')");
+    t('a hand-typed figure clears the claim', get(sb, 'holidayFigureStale(2026, 1)') === false);
+    t('and the warning goes with it',
+      !/figure is from other days/.test(get(sb, 'holidayWindowCellHtml(2026, 1)')));
+
+    // A holiday that was never refreshed must never warn.
+    t('an untouched holiday is never stale', get(sb, 'holidayFigureStale(2026, 10)') === false);
+    return runRest2();
+  });
+}
+
+function runRest2() {
 console.log('\nthe buying window end can be overridden');
 {
   const sb = app({ years: [2026], transactions: {}, dailySales: {}, holidayBuy: {}, holidayBuyEnd: {} });
@@ -227,5 +268,6 @@ console.log('\na day-book year needs no Google');
     console.log(fail.length ? '\n' + fail.length + ' FAILED' : '\nall assertions passed');
     process.exit(fail.length ? 1 : 0);
   });
+}
 }
 }
