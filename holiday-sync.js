@@ -174,11 +174,14 @@ function holidayWindowCellHtml(year, month) {
     // A figure taken from different days than the caption now shows is worse
     // than no caption: it reads as a fact about the number. Say it instead.
     const stale = holidayFigureStale(year, month);
+    const was = (appData.holidayTakenFrom || {})[key];
+    const partial = !!(was && was.partial);
     return `<div style="font-size:0.66rem;margin-top:3px">
       <a href="#" onclick="hsToggleWindowEdit('${key}');return false"
          style="color:${set ? 'var(--link)' : 'var(--mist)'};text-decoration:none;border-bottom:1px dotted currentColor"
          title="Change the days this figure covers">${escHtml(holidayWindowLabel(year, month))}</a>${
       set ? ' <span style="color:var(--link)" title="Not the usual window">*</span>' : ''}${
+      partial && !stale ? ` <span style="color:var(--amber)" title="The window is still running">so far</span>` : ''}${
       stale ? `<div style="color:var(--red);margin-top:1px">figure is from other days — refresh</div>` : ''}</div>`;
   }
   const box = (which, val, extra) => `<input type="date" value="${escHtml(val)}" ${extra}
@@ -449,14 +452,19 @@ async function refreshHolidaysFromSheets(year) {
     const total = present.reduce((s, k) => s + daily[k], 0);
     const current = (appData.holidays || {})[w.key] || 0;
 
+    // A window still running is no longer withheld. What that refusal
+    // protected against -- Christmas read on the 10th of December being taken
+    // for the final figure -- is now handled by marking the figure PARTIAL
+    // instead, which keeps the warning and gives back the running total while
+    // it is still useful to see.
+    const running = w.to.getTime() >= todayUtc;
     let skip = null;
-    if (w.to.getTime() >= todayUtc) skip = 'not finished yet';
-    else if (!present.length) skip = source === 'daybook' ? 'no days recorded' : 'no data in the workbook';
+    if (!present.length) skip = source === 'daybook' ? 'no days recorded' : 'no data in the workbook';
 
     rows.push({
       key: w.key, label: w.label, total: Math.round(total * 100) / 100, current,
       days: present.length, of: days.length,
-      from: hsIso(w.from), to: hsIso(w.to),
+      from: hsIso(w.from), to: hsIso(w.to), running,
       window: `${hsIso(w.from).slice(5)} to ${hsIso(w.to).slice(5)}`,
       skip
     });
@@ -496,6 +504,10 @@ function holidayFigureStale(year, month) {
 function hsRowNeedsApply(r) {
   if (r.skip) return false;
   if (r.total !== r.current) return true;
+  // A partial figure whose window is now closed is worth applying again even
+  // at the same total: it stops being provisional.
+  const prev = (appData.holidayTakenFrom || {})[r.key];
+  if (prev && prev.partial && !r.running) return true;
   const was = (appData.holidayTakenFrom || {})[r.key];
   return !!(was && (was.from !== r.from || was.to !== r.to));
 }
@@ -508,7 +520,7 @@ function applyHolidayRefresh() {
   holidayRefresh.rows.forEach(r => {
     if (!hsRowNeedsApply(r)) return;
     appData.holidays[r.key] = r.total;
-    appData.holidayTakenFrom[r.key] = { from: r.from, to: r.to };
+    appData.holidayTakenFrom[r.key] = { from: r.from, to: r.to, partial: !!r.running };
     n++;
   });
   holidayRefresh = null;
@@ -593,7 +605,8 @@ function holidayRefreshHtml() {
               <td>${r.skip
                     ? `<span style="color:var(--mist);font-size:0.75rem">skipped — ${r.skip}</span>`
                     : r.total !== r.current
-                      ? `<span class="amount-in">${fmt(r.total)}</span>`
+                      ? `<span class="amount-in">${fmt(r.total)}</span>${
+                          r.running ? ` <span style="color:var(--amber);font-size:0.72rem">so far</span>` : ''}`
                       : hsRowNeedsApply(r)
                         ? `<span style="color:var(--mist);font-size:0.75rem">same figure, new window</span>`
                         : `<span style="color:var(--mist)">unchanged</span>`}</td>

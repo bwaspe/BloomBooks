@@ -256,6 +256,81 @@ async function staleClears() {
 }
 
 function runRest2() {
+console.log('\na running window gives a figure, marked so far');
+{
+  // It used to be withheld entirely until the window closed. That protected
+  // against Christmas read on the 10th being taken for the final figure --
+  // which is now said rather than enforced, so the running total is available
+  // while it is still useful.
+  const sb = app({ years: [2026], transactions: {}, dailySales: book(2026, 26, 100),
+                   holidays: {}, holidayRev: {}, holidayTakenFrom: {} });
+  vm.runInContext('saveData = function(){}; renderHolidayPanel = function(){}; accessToken = null; notify = function(){};', sb);
+  return vm.runInContext('refreshHolidaysFromSheets(2026)', sb).then(() => {
+    // Christmas runs to 31 Dec, so with the clock before then it is open.
+    const xmas = get(sb, "JSON.parse(JSON.stringify(holidayRefresh.rows.find(r=>r.key==='2026-11')))");
+    t('an open window is no longer skipped', !xmas.skip, xmas.skip);
+    t('it carries a total', xmas.total === 2600, xmas.total);
+    t('and is flagged as still running', xmas.running === true);
+    t('the panel says so far', /so far/.test(get(sb, 'holidayRefreshHtml()')));
+
+    get(sb, 'applyHolidayRefresh()');
+    t('applying writes the running figure', get(sb, "appData.holidays['2026-11']") === 2600);
+    t('and records it as partial', get(sb, "appData.holidayTakenFrom['2026-11'].partial") === true);
+    t('the cell marks it so far', /so far/.test(get(sb, 'holidayWindowCellHtml(2026, 11)')));
+
+    // A closed window must NOT be marked partial -- that is the whole
+    // distinction the flag exists to carry.
+    t("a finished holiday is not partial",
+      get(sb, "appData.holidayTakenFrom['2026-1'].partial") === false,
+      get(sb, "appData.holidayTakenFrom['2026-1'].partial"));
+    t('and is not marked so far', !/so far/.test(get(sb, 'holidayWindowCellHtml(2026, 1)')));
+    return invoiceHoliday();
+  });
+}
+
+// Pinning an invoice to a holiday the date would not have put it in.
+function invoiceHoliday() {
+  console.log('\nan invoice can be pinned to a holiday');
+  const sb = app({ years: [2026], transactions: {}, dailySales: {}, holidayBuy: {}, holidayBuyEnd: {} });
+  vm.runInContext(F.src(['cost-tracker.js', 'reports.js']), sb, { filename: 'rep.js' });
+  vm.runInContext('saveData = function(){}; ctSave = function(){}; renderHolidayPanel = function(){};', sb);
+  // Balsam wreaths landing on 20 November: Christmas stock, Thanksgiving dates.
+  vm.runInContext(`ctData = { invoices: [
+    { id: 'a', date: '2026-11-20', supplier: 'Main', total: 300,
+      items: [{ name: 'Wreaths Balsam 10"', qty: 1, unitPrice: 300, total: 300, category: 'Seasonal' }] },
+    { id: 'b', date: '2026-11-21', supplier: 'Perri', total: 100,
+      items: [{ name: 'Roses Red', qty: 1, unitPrice: 100, total: 100, category: 'Flowers' }] }
+  ] };`, sb);
+  const totals = () => ({
+    thanks: get(sb, 'hcInvoiceCost(2026, 10).total'),
+    xmas: get(sb, 'hcInvoiceCost(2026, 11).total')
+  });
+
+  let a = totals();
+  t('by date both land in Thanksgiving', a.thanks === 400, a.thanks);
+  t('and Christmas has nothing', a.xmas === 0, a.xmas);
+
+  get(sb, "ctSetInvoiceHoliday('a', '2026-11')");
+  a = totals();
+  t('pinning moves it out of Thanksgiving', a.thanks === 100, a.thanks);
+  // Moved, not lost -- the money has to turn up where it belongs.
+  t('and into Christmas', a.xmas === 300, a.xmas);
+  t('even though its date is in November',
+    get(sb, "hcInvoiceCost(2026, 11).list[0].date") === '2026-11-20');
+
+  get(sb, "ctSetInvoiceHoliday('a', 'none')");
+  a = totals();
+  t('"no holiday" keeps it out of both', a.thanks === 100 && a.xmas === 0, a.thanks + '/' + a.xmas);
+
+  get(sb, "ctSetInvoiceHoliday('a', '')");
+  a = totals();
+  t('clearing it goes back to the date', a.thanks === 400, a.thanks);
+  t('and nothing was written to the invoice itself',
+    get(sb, "ctData.invoices[0].date") === '2026-11-20');
+  return runRest3();
+}
+
+function runRest3() {
 console.log('\nthe buying window end can be overridden');
 {
   const sb = app({ years: [2026], transactions: {}, dailySales: {}, holidayBuy: {}, holidayBuyEnd: {} });
@@ -314,6 +389,7 @@ console.log('\na day-book year needs no Google');
     console.log(fail.length ? '\n' + fail.length + ' FAILED' : '\nall assertions passed');
     process.exit(fail.length ? 1 : 0);
   });
+}
 }
 }
 }

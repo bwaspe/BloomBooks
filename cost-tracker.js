@@ -1840,6 +1840,39 @@ function ctHolidayBuyEnd(year, month) {
   return ctHolidayDayIso(year, month);
 }
 
+// Which holiday an invoice counts toward, when the date alone gets it wrong.
+//
+// The windows assume a delivery belongs to whatever holiday it lands near, and
+// in late November that is simply false: balsam wreaths and amaryllis arriving
+// on the 20th are Christmas stock sitting inside Thanksgiving's buying window.
+// Dates cannot separate them, because both holidays are bought for at once.
+//
+// Per INVOICE rather than per line, because that is how the stock actually
+// arrives -- the Christmas order came in on its own paperwork -- and because
+// the Invoiced figure is summed from invoice totals. Letting lines move
+// individually would leave that headline, and the by-supplier column under it,
+// adding up to nothing in particular.
+//
+// Three states: no entry means go by the date; a holiday key pins it there
+// whatever its date; CT_HOLIDAY_NONE keeps it out of every holiday, for stock
+// that happens to arrive in a window and belongs to none of them.
+const CT_HOLIDAY_NONE = 'none';
+
+function ctInvoiceHoliday(invId) {
+  const map = (typeof ctData !== 'undefined' && ctData && ctData.invoiceHoliday) || {};
+  return map[invId] || '';
+}
+
+function ctSetInvoiceHoliday(invId, key) {
+  if (typeof ctData === 'undefined' || !ctData) return;
+  if (!ctData.invoiceHoliday) ctData.invoiceHoliday = {};
+  const v = String(key || '').trim();
+  if (v) ctData.invoiceHoliday[invId] = v;
+  else delete ctData.invoiceHoliday[invId];
+  if (typeof ctSave === 'function') ctSave();
+  if (typeof renderHolidayPanel === 'function') renderHolidayPanel();
+}
+
 function ctSetHolidayBuyEnd(year, month, val) {
   if (typeof appData === 'undefined') return;
   if (!appData.holidayBuyEnd) appData.holidayBuyEnd = {};

@@ -376,7 +376,16 @@ function hcInvoiceCost(year, month) {
   const w = hcWindow(year, month);
   if (!w || typeof ctData === 'undefined' || !ctData.invoices) return null;
   const eff = i => (i.deliveryDate || i.date || '');
-  const hit = ctData.invoices.filter(i => eff(i) >= w.from && eff(i) <= w.to);
+  const key = `${year}-${month}`;
+  // An invoice pinned to a holiday counts there whatever its date, and counts
+  // nowhere else -- so moving the Christmas stock out of Thanksgiving puts it
+  // into Christmas rather than losing it.
+  const forcedOf = i => (typeof ctInvoiceHoliday === 'function' ? ctInvoiceHoliday(i.id) : '');
+  const hit = ctData.invoices.filter(i => {
+    const forced = forcedOf(i);
+    if (forced) return forced === key;
+    return eff(i) >= w.from && eff(i) <= w.to;
+  });
   // Grouped BOTH ways on purpose. Paid-by-supplier has always been shown, so a
   // supplier that was invoiced but not yet paid appeared nowhere: absent from
   // the paid list because no money had gone out, and invisible in the invoiced
@@ -402,7 +411,10 @@ function hcInvoiceCost(year, month) {
     });
   });
   items.sort((a, b) => b.total - a.total);
-  return { total, byCat, bySupplier, items, invoices: hit.length, window: w };
+  const list = hit.map(i => ({ id: i.id, date: eff(i), supplier: i.supplier || 'Unknown',
+                               total: i.total || 0, forced: forcedOf(i) }))
+                  .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  return { total, byCat, bySupplier, items, list, invoices: hit.length, window: w };
 }
 
 // What actually left the bank in the same window. Independent of any invoice,
@@ -865,6 +877,32 @@ function hcCostHtml() {
                       </table>
                     </div>` : ''}
                   </div>
+                  ${r.inv && r.inv.list.length ? `
+                    <strong style="font-size:0.75rem;display:block;margin-top:12px">
+                      Which holiday each invoice counts toward</strong>
+                    <div style="font-size:0.7rem;color:var(--mist);margin-bottom:4px">
+                      Dates cannot tell Christmas stock from Thanksgiving stock when both are
+                      bought in the same week. Pin an invoice and it counts there whatever its date.</div>
+                    <table style="width:100%;font-size:0.74rem">
+                      ${r.inv.list.map(iv => `
+                        <tr>
+                          <td style="white-space:nowrap">${escHtml(iv.date)}</td>
+                          <td>${escHtml(String(iv.supplier).slice(0, 28))}</td>
+                          <td style="text-align:right">${fmt(iv.total)}</td>
+                          <td style="text-align:right">
+                            <select onchange="ctSetInvoiceHoliday('${ctJsArg(iv.id)}', this.value)"
+                                    style="font-size:0.7rem;max-width:170px">
+                              <option value=""${iv.forced ? '' : ' selected'}>by date (${escHtml(r.h.label.replace(/[^A-Za-z' ]/g, '').trim())})</option>
+                              ${HOLIDAYS.filter(x => x.month !== -1).map(x => {
+                                const k = `${r.yr}-${x.month}`;
+                                const lbl = x.label.replace(/[^A-Za-z' ]/g, '').trim();
+                                return `<option value="${k}"${iv.forced === k ? ' selected' : ''}>${escHtml(lbl)} ${r.yr}</option>`;
+                              }).join('')}
+                              <option value="none"${iv.forced === 'none' ? ' selected' : ''}>no holiday</option>
+                            </select>
+                          </td>
+                        </tr>`).join('')}
+                    </table>` : ''}
                   ${hcQtyHtml(r.yr, r.h.month)}
                   ${hcCompareHtml(r.h.month)}
                   ${r.inv && r.inv.items.length ? `
