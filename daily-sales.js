@@ -580,6 +580,8 @@ function renderSalesTaxPanel() {
       </table>
     </div>
 
+    ${typeof stJurisdictionHtml === 'function' ? stJurisdictionHtml(stYear, stQuarter) : ''}
+
     <p style="font-size:0.72rem;color:var(--mist);margin-top:12px">
       Figures come from the Daily Sales book. Sales are tax-exclusive throughout; collected tax is
       recorded but never counted as revenue, since it is owed to New York State.
