@@ -257,7 +257,12 @@ const dsFnIds = () => new Set(Object.values(FN_METHOD_CHANNEL).concat(['fn']));
 // exempt asserts the sales were not taxed, which is a different claim. This
 // says only that these figures are reported elsewhere and are not counted
 // here. The filed New York returns are unaffected -- they come from the POS.
-const DS_TAX_EXCLUDED_CHANNELS = ['cash'];
+// 'os-cash' is kept out for the same reason, not a new decision: OneStem
+// reports a cash column of its own, and until it is settled whether that is
+// the same money as the hand-typed Cash channel, the instruction about cash is
+// honoured for both. The OneStem import says so on screen the first time that
+// column carries anything, rather than leaving it to be discovered.
+const DS_TAX_EXCLUDED_CHANNELS = ['cash', 'os-cash'];
 
 function dsExcludedFromTax(id) {
   return DS_TAX_EXCLUDED_CHANNELS.indexOf(String(id || '').toLowerCase()) >= 0;
@@ -265,7 +270,10 @@ function dsExcludedFromTax(id) {
 
 function dsTaxMode(ch) {
   if (ch && (ch.taxMode === 'all' || ch.taxMode === 'detail' || ch.taxMode === 'exempt')) return ch.taxMode;
-  return dsFnIds().has((ch || {}).id) ? 'detail' : 'all';
+  // Both POS channel sets carry a real taxable base per day, read off the
+  // report rather than worked out from the sales figure.
+  const id = (ch || {}).id;
+  return dsFnIds().has(id) || (typeof osIds === 'function' && osIds().has(id)) ? 'detail' : 'all';
 }
 
 function dsSetTaxMode(id, mode) {
@@ -1653,11 +1661,19 @@ function dsWhen(iso) {
 // are right -- and an answer that lives in a manual you have to go and find is
 // an answer you ask for again. Shown only while a step is outstanding, so a
 // finished checklist stays a checklist rather than becoming instructions.
+const DS_OS_FIRST = [2026, 11];   // December 2026 — OneStem's first month
+const DS_FN_LAST  = [2026, 11];   // and FloraNext's last: December runs both
+const dsOrd = (y, m) => y * 12 + m;
+
 const DS_CLOSE_STEPS = [
   { id: 'bank',    name: 'Bank imported to month end',
     how: 'Chase → statements → CSV, through the last day of the month' },
-  { id: 'fn',      name: 'FloraNext report',
-    how: 'FloraNext → Sales report → CSV, by date range' },
+  { id: 'fn',      name: 'FloraNext report', until: DS_FN_LAST,
+    how: 'FloraNext → Sales report → CSV, by date range. From December 2026 ' +
+         'this is pre-cutover house-account invoices only' },
+  { id: 'os',      name: 'OneStem sales', from: DS_OS_FIRST,
+    how: 'OneStem → Sales → Export Spreadsheet, by date range. Upload it ' +
+         'below, or paste the daily sales screen a day at a time' },
   { id: 'epx',     name: 'EPX statement',
     how: 'PaymentsHub → Statements → the monthly PDF' },
   { id: 'fee',     name: 'Stripe fee entered',
@@ -1688,6 +1704,19 @@ const DS_CLOSE_STEPS = [
          'Processing, and any transfer to personal checking as Owner Draw, ' +
          'both dated month-end. No market and no transfer? Tick it to say so' },
 ];
+
+// Which steps apply to a given month. FloraNext and OneStem overlap in exactly
+// one month -- December 2026 -- because a pre-cutover house-account invoice
+// raised in December is FloraNext revenue and exists nowhere in OneStem. Either
+// side of that, an out-of-window step would sit reading "not yet" for ever on a
+// month that never had one, and a line that can never be ticked is a line
+// people learn to skip -- which costs the lines beside it too.
+function dsCloseSteps(year, month) {
+  const o = dsOrd(year, month);
+  return DS_CLOSE_STEPS.filter(s =>
+    (!s.from  || o >= dsOrd(s.from[0],  s.from[1])) &&
+    (!s.until || o <= dsOrd(s.until[0], s.until[1])));
+}
 
 // The last day any transaction is recorded, anywhere. Nothing else knows how
 // far the bank has actually been entered.
@@ -1746,7 +1775,7 @@ function dsMonthStatusHtml(year, month) {
              (rec.toCheck ? ` · <span style="color:var(--red)">${rec.toCheck} to look at</span>`
                           : ' · all clear');
     }
-    if (id === 'fn' && rec) {
+    if ((id === 'fn' || id === 'os') && rec) {
       return `${rec.days || 0} day${rec.days === 1 ? '' : 's'}` +
              (rec.mode ? ' from the ' + escHtml(rec.mode) : '');
     }
@@ -1769,7 +1798,9 @@ function dsMonthStatusHtml(year, month) {
     return '';
   };
 
-  const rows = DS_CLOSE_STEPS.map(step => {
+  const steps = dsCloseSteps(year, month);
+
+  const rows = steps.map(step => {
     const auto = dsAutoStep(step.id, year, month);
     const rec = done[step.id];
     const ok = auto ? auto.done : !!(rec && rec.at);
@@ -1795,7 +1826,7 @@ function dsMonthStatusHtml(year, month) {
       </div>`;
   }).join('');
 
-  const outstanding = DS_CLOSE_STEPS.filter(s => {
+  const outstanding = steps.filter(s => {
     const a = dsAutoStep(s.id, year, month);
     return a ? !a.done : !done[s.id];
   }).length;
@@ -1806,8 +1837,8 @@ function dsMonthStatusHtml(year, month) {
         <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:6px">
           <strong style="font-size:0.8rem">Month close &mdash; ${escHtml(label)}</strong>
           <span style="font-size:0.7rem;color:${outstanding ? 'var(--mist)' : 'var(--green)'}">
-            ${outstanding ? `${outstanding} of ${DS_CLOSE_STEPS.length} still to do`
-                          : `all ${DS_CLOSE_STEPS.length} done`}</span>
+            ${outstanding ? `${outstanding} of ${steps.length} still to do`
+                          : `all ${steps.length} done`}</span>
         </div>
         ${rows}
       </div>
@@ -1833,18 +1864,67 @@ function renderDailySalesPanel() {
   // collapses to a single computed column by default, and tax is hidden
   // entirely unless asked for: it is imported rather than typed, and is never
   // part of revenue.
-  const fnExpanded = dsPref('fnExpanded');
   const showTax = dsPref('showTax');
-  const fnIds = new Set(Object.values(FN_METHOD_CHANNEL).concat(['fn']));
-  const fnChans = allChans.filter(c => fnIds.has(c.id));
-  const manualChans = allChans.filter(c => !fnIds.has(c.id));
-  const shownChans = fnExpanded ? fnChans.concat(manualChans) : manualChans;
 
-  const fnDayTotal = day => {
-    const d = dsMonth(year, month)[day] || {};
-    return fnChans.reduce((s, c) => s + dsNum((d[c.id] || {}).s), 0);
-  };
-  const fnMonthTotal = fnChans.reduce((s, c) => s + ((totals.byChannel[c.id] || {}).s || 0), 0);
+  // Two POS channel GROUPS now, not one: FloraNext through the cutover and
+  // OneStem from it. Each collapses to a single computed column, because six
+  // channels with a tax cell each is eighteen inputs on a row -- enough to push
+  // the day's total off the screen, which is the one figure worth seeing at a
+  // glance.
+  //
+  // A group shows on a month that is INSIDE ITS WINDOW, or on any month where
+  // it carries a figure. The second half is what matters, and it is the same
+  // rule dsChannelsFor already applies to a retired channel: money recorded is
+  // never hidden. Without the first half the import has nowhere to land in
+  // December before it has run; without the second, the window would have to
+  // guess when the last pre-cutover house-account invoice gets raised -- and
+  // one straggler in January would silently vanish from the month it was
+  // recorded in. The window is the default, the figure is the authority.
+  const allGroups = [
+    { key: 'fn', label: 'FloraNext', ids: dsFnIds(), until: DS_FN_LAST },
+    { key: 'os', label: 'OneStem', from: DS_OS_FIRST,
+      ids: typeof osIds === 'function' ? osIds() : new Set() },
+  ].map(g => {
+    const chans = allChans.filter(c => g.ids.has(c.id));
+    const o = dsOrd(year, month);
+    return Object.assign(g, {
+      chans,
+      inWindow: (!g.from  || o >= dsOrd(g.from[0],  g.from[1])) &&
+                (!g.until || o <= dsOrd(g.until[0], g.until[1])),
+      // Sales or tax, like dsChannelsFor: a channel holding only a tax figure
+      // is still a channel holding something.
+      carries: chans.some(c => {
+        const b = totals.byChannel[c.id] || {};
+        return Math.abs(b.s || 0) > 0.005 || Math.abs(b.t || 0) > 0.005;
+      }),
+      expanded: dsPref(g.key + 'Expanded'),
+      dayTotal: day => {
+        const d = dsMonth(year, month)[day] || {};
+        return chans.reduce((s, c) => s + dsNum((d[c.id] || {}).s), 0);
+      },
+      monthTotal: chans.reduce((s, c) => s + ((totals.byChannel[c.id] || {}).s || 0), 0),
+    });
+  });
+
+  // Built from EVERY group, not just the shown ones: a hidden group's channels
+  // must disappear with it, not fall through and reappear as loose columns of
+  // their own -- which is what "manual" would otherwise mean for them.
+  const grouped = new Set();
+  allGroups.forEach(g => g.chans.forEach(c => grouped.add(c.id)));
+  const manualChans = allChans.filter(c => !grouped.has(c.id));
+
+  const groups = allGroups.filter(g => g.chans.length && (g.inWindow || g.carries));
+
+  // Column order: each group either expanded into its own channels or collapsed
+  // to one read-only total, then the hand-typed channels. One list, so the two
+  // header rows, every day row and the footer cannot drift out of step.
+  const cols = [];
+  groups.forEach(g => {
+    if (g.expanded) g.chans.forEach(c => cols.push({ ch: c }));
+    else cols.push({ group: g });
+  });
+  manualChans.forEach(c => cols.push({ ch: c }));
+  const shownChans = cols.filter(x => x.ch).map(x => x.ch);
 
   const cell = (day, ch, field) => {
     const v = ((dsMonth(year, month)[day] || {})[ch.id] || {})[field];
@@ -1868,9 +1948,9 @@ function renderDailySalesPanel() {
         </select>
       </div>
       <div style="align-self:flex-end;display:flex;gap:6px">
-        <button class="btn btn-outline btn-sm" onclick="dsTogglePref('fnExpanded')">
-          ${fnExpanded ? '▾ Collapse FloraNext' : '▸ Expand FloraNext'}
-        </button>
+        ${groups.map(g => `<button class="btn btn-outline btn-sm" onclick="dsTogglePref('${g.key}Expanded')">
+          ${g.expanded ? '▾ Collapse ' + escHtml(g.label) : '▸ Expand ' + escHtml(g.label)}
+        </button>`).join('')}
         <button class="btn btn-outline btn-sm" onclick="dsTogglePref('showTax')"
                 title="Tax is recorded but never counted as revenue">
           ${showTax ? '✓ Tax' : 'Show tax'}
@@ -1898,10 +1978,11 @@ function renderDailySalesPanel() {
           <thead>
             <tr>
               <th rowspan="2" style="text-align:left">Day</th>
-              ${fnExpanded ? '' : `<th rowspan="2" style="text-align:right">
-                <button class="ds-group-toggle" onclick="dsTogglePref('fnExpanded')"
-                        title="Show the FloraNext channels separately">▸ FloraNext</button></th>`}
-              ${shownChans.map(c => `<th colspan="${showTax ? 2 : 1}" style="text-align:center${c.active ? '' : ';opacity:0.6'}">${escHtml(c.label)}${c.active ? '' : ' <span style="font-size:0.6rem">(retired)</span>'}</th>`).join('')}
+              ${cols.map(x => x.group
+                  ? `<th rowspan="2" style="text-align:right">
+                <button class="ds-group-toggle" onclick="dsTogglePref('${x.group.key}Expanded')"
+                        title="Show the ${escHtml(x.group.label)} channels separately">▸ ${escHtml(x.group.label)}</button></th>`
+                  : `<th colspan="${showTax ? 2 : 1}" style="text-align:center${x.ch.active ? '' : ';opacity:0.6'}">${escHtml(x.ch.label)}${x.ch.active ? '' : ' <span style="font-size:0.6rem">(retired)</span>'}</th>`).join('')}
               <th rowspan="2" title="Delivery tips, which you keep — counted as revenue">Tips</th>
               <th rowspan="2">Total</th>
               <th rowspan="2" style="text-align:left">Note</th>
@@ -1918,13 +1999,17 @@ function renderDailySalesPanel() {
               const tot = dsDayTotal(year, month, day, 's');
               const note = (dsMonth(year, month)[day] || {})._note || '';
               const weekend = dow === 'Sun';
-              const fnT = fnDayTotal(day);
               return `<tr${weekend ? ' style="background:var(--paper)"' : ''}>
                 <td style="white-space:nowrap"><strong>${day}</strong> <span style="color:var(--mist);font-size:0.72rem">${dow}</span></td>
-                ${fnExpanded ? '' : `<td style="text-align:right;white-space:nowrap;color:var(--ink-soft)">${fnT ? fmt(fnT) : ''}</td>`}
-                ${shownChans.map(c => showTax
-                    ? `<td>${cell(day, c, 's')}</td><td>${cell(day, c, 't')}</td>`
-                    : `<td>${cell(day, c, 's')}</td>`).join('')}
+                ${cols.map(x => {
+                  if (x.group) {
+                    const gt = x.group.dayTotal(day);
+                    return `<td style="text-align:right;white-space:nowrap;color:var(--ink-soft)">${gt ? fmt(gt) : ''}</td>`;
+                  }
+                  return showTax
+                    ? `<td>${cell(day, x.ch, 's')}</td><td>${cell(day, x.ch, 't')}</td>`
+                    : `<td>${cell(day, x.ch, 's')}</td>`;
+                }).join('')}
                 <td><input type="number" step="0.01" class="ds-cell" inputmode="decimal"
                      value="${(dsMonth(year, month)[day] || {})._tips == null ? '' : (dsMonth(year, month)[day] || {})._tips}"
                      onchange="dsSetTips(${year},${month},${day},this.value)"></td>
@@ -1938,9 +2023,9 @@ function renderDailySalesPanel() {
           <tfoot>
             <tr style="font-weight:600;border-top:2px solid var(--blue-light)">
               <td>Total</td>
-              ${fnExpanded ? '' : `<td style="text-align:right;white-space:nowrap">${fnMonthTotal ? fmt(fnMonthTotal) : ''}</td>`}
-              ${shownChans.map(c => {
-                const b = totals.byChannel[c.id] || { s: 0, t: 0 };
+              ${cols.map(x => {
+                if (x.group) return `<td style="text-align:right;white-space:nowrap">${x.group.monthTotal ? fmt(x.group.monthTotal) : ''}</td>`;
+                const b = totals.byChannel[x.ch.id] || { s: 0, t: 0 };
                 return `<td style="text-align:right;white-space:nowrap">${b.s ? fmt(b.s) : ''}</td>`
                      + (showTax ? `<td style="text-align:right;white-space:nowrap;color:var(--mist)">${b.t ? fmt(b.t) : ''}</td>` : '');
               }).join('')}
@@ -1972,6 +2057,7 @@ function renderDailySalesPanel() {
 
     ${dsRevenueHtml()}
     ${fnImportHtml()}
+    ${typeof osImportHtml === 'function' ? osImportHtml() : ''}
     ${dsImportHtml()}
     ${typeof epxPanelHtml === 'function' ? epxPanelHtml() : ''}
     ${typeof sfPanelHtml === 'function' ? sfPanelHtml() : ''}

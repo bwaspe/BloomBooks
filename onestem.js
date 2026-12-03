@@ -366,8 +366,368 @@ function osParseWorkbook(wb) {
   return { names, rows: detail.slice(1), stated };
 }
 
+// ---------------------------------------------------------------------------
+// Checking the read against what the report says about itself
+// ---------------------------------------------------------------------------
+// A paste can arrive short -- a scroll region, a half-made selection -- and a
+// silently short day is indistinguishable from a quiet one. Both reports state
+// their own column totals, so every one of them is summed from the rows read
+// and shown against the stated figure, agreeing or not.
+function osColumnSums(names, rows) {
+  const sums = {};
+  names.forEach((n, i) => {
+    if (n === 'order' || n === 'order id' || n === 'customer' || n === 'customer / sender'
+        || n === 'activity' || n === 'date' || n === 'source' || n === 'recipient'
+        || n === 'date based on' || n === 'activity date') return;
+    let any = false, tot = 0;
+    rows.forEach(r => { if (r && r[i] !== undefined && r[i] !== '') { any = true; tot += osMoney(r[i]); } });
+    if (any) sums[n] = Math.round(tot * 100) / 100;
+  });
+  return sums;
+}
+
+// The shop stopped writing orders in FloraNext on 2026-12-01. December holds
+// FloraNext's house-account tail AND OneStem's new trade, so both steps of the
+// monthly routine apply that month and only one either side of it.
+const OS_CUTOVER_KEY = '2026-11';          // zero-based month, as the day book keys them
+const osMonthKeyAtOrAfter = (key, ref) => {
+  const [ay, am] = String(key).split('-').map(Number);
+  const [by, bm] = String(ref).split('-').map(Number);
+  return ay > by || (ay === by && am >= bm);
+};
+
+// ---------------------------------------------------------------------------
+// The import
+// ---------------------------------------------------------------------------
+let osImport = null;
+
+function osLoadExport(evt) {
+  const file = evt.target.files && evt.target.files[0];
+  evt.target.value = '';
+  if (!file) return;
+  file.arrayBuffer()
+    .then(buf => xlsxRead(buf))
+    .then(wb => {
+      const p = osParseWorkbook(wb);
+      osBuild(p.names, p.rows, null, p.stated, { mode: 'export', file: file.name });
+    })
+    .catch(err => notify('Could not read that spreadsheet: ' + (err && err.message || err), true));
+}
+
+function osLoadPaste() {
+  const el = document.getElementById('os-paste');
+  const text = el ? el.value : '';
+  if (!String(text).trim()) { notify('Nothing pasted yet', true); return; }
+  try {
+    const p = osParsePaste(text);
+    if (p.ranged) {
+      notify('That paste covers a date range. The order rows carry no date of their own, '
+           + 'so every order would land on one day — paste one day at a time, or use the spreadsheet.', true);
+      return;
+    }
+    if (!p.date) {
+      notify('Could not find the date. Copy from the "Sales for …" heading at the top of the '
+           + 'screen, so the paste says which day it is.', true);
+      return;
+    }
+    if (!p.rows.length) {
+      notify('No order rows found. Copy the whole Order details table, column headings included '
+           + '— Order, Customer, Activity, … Total sales.', true);
+      return;
+    }
+    osBuild(p.names, p.rows, p.date, p.stated,
+            { mode: 'paste', entries: p.entries, placed: p.placed, dayTotal: p.dayTotal });
+  } catch (err) {
+    notify('Could not read that paste: ' + (err && err.message || err), true);
+  }
+}
+
+function osBuild(names, rows, fallbackDate, stated, meta) {
+  const read = osReadOrders(names, rows, fallbackDate);
+  const built = osBuildDays(read.orders);
+  const sums = osColumnSums(names, rows);
+
+  // Our sums against the report's own, column by column.
+  const CHECKS = [
+    ['total sales', 'Total sales'], ['products', 'Products'], ['discounts', 'Discounts'],
+    ['delivery', 'Delivery'], ['relay charges', 'Relay charges'], ['sales tax', 'Sales tax'],
+    ['tips', 'Tips'], ['cash', 'Cash'], ['check', 'Check'],
+    ['credit cards', 'Credit cards'], ['house account', 'House account'],
+    ['fsn', 'FSN'], ['condolences', 'Condolences'],
+  ];
+  const checks = CHECKS
+    .filter(([k]) => stated && stated[k] !== undefined && sums[k] !== undefined)
+    .map(([k, label]) => ({ label, ours: sums[k], theirs: stated[k] }));
+
+  const totals = {};
+  Object.values(built.days).forEach(month => Object.values(month).forEach(day =>
+    Object.keys(day).forEach(k => {
+      if (k === '_tips') { totals._tips = (totals._tips || 0) + day._tips; return; }
+      totals[k] = (totals[k] || 0) + day[k].s;
+    })));
+
+  // What would change? Only the OneStem side is compared: this import never
+  // touches a FloraNext channel, nor cash, EPX or Venmo.
+  const mine = osIds();
+  const changes = [];
+  const r2 = n => Math.round(n * 100) / 100;
+  Object.keys(built.days).forEach(key => {
+    Object.keys(built.days[key]).forEach(d => {
+      const now = ((appData.dailySales || {})[key] || {})[d] || {};
+      const had = Object.keys(now).filter(k => mine.has(k)).reduce((s, k) => s + dsNum((now[k] || {}).s), 0);
+      const will = Object.keys(built.days[key][d]).filter(k => k !== '_tips')
+        .reduce((s, k) => s + built.days[key][d][k].s, 0);
+      if (Math.abs(had - will) > 0.02) changes.push({ key, d, had: r2(had), will: r2(will) });
+    });
+  });
+
+  let minD = null, maxD = null;
+  read.orders.forEach(o => {
+    if (!minD || o.iso < minD) minD = o.iso;
+    if (!maxD || o.iso > maxD) maxD = o.iso;
+  });
+
+  osImport = Object.assign({
+    days: built.days, totals, changes, checks, sums,
+    counted: read.orders.length, problems: read.problems,
+    identity: osCheckOrders(read.orders),
+    splits: built.splits, unallocated: built.unallocated,
+    payCols: read.payCols, minD, maxD,
+  }, meta || {});
+  renderDailySalesPanel();
+}
+
+function osApplyImport() {
+  if (!osImport) return;
+  if (!appData.dailySales) appData.dailySales = {};
+  const mine = osIds();
+  let n = 0;
+  Object.keys(osImport.days).forEach(key => {
+    if (!appData.dailySales[key]) appData.dailySales[key] = {};
+    Object.keys(osImport.days[key]).forEach(d => {
+      const src = osImport.days[key][d];
+      const day = appData.dailySales[key][d] || (appData.dailySales[key][d] = {});
+      // Replace every OneStem channel for that day, so a re-import is a
+      // correction rather than an addition. FloraNext's own channels, cash,
+      // EPX and Venmo are never touched -- which is what lets both importers
+      // run through December without either wiping the other.
+      Object.keys(day).forEach(k => { if (mine.has(k)) delete day[k]; });
+      Object.keys(src).forEach(k => {
+        if (k === '_tips') { day._tips = src._tips; return; }
+        day[k] = { s: src[k].s, t: src[k].t, x: src[k].x };
+      });
+      if (!src._tips) delete day._tips;
+      n++;
+    });
+  });
+
+  // Only channels that actually carried something. A column of zeros must not
+  // put an empty line in the day book for ever -- which is how OneStem's Cash
+  // column would otherwise appear beside the hand-typed Cash channel.
+  Object.keys(osImport.totals).forEach(id => {
+    if (id === '_tips' || Math.abs(osImport.totals[id]) < 0.005) return;
+    const existing = dsChannels().find(c => c.id === id);
+    if (existing) existing.active = true;
+    else dsChannels().push({ id, label: OS_LABEL[id] || id, active: true });
+  });
+
+  // Recorded per month, not per import: one spreadsheet can span several, and
+  // the question the next morning is about a month, not about a file.
+  Object.keys(osImport.days).forEach(key => {
+    dsMarkDone(key, 'os', { days: Object.keys(osImport.days[key]).length,
+                            mode: osImport.mode === 'paste' ? 'pasted screen' : 'spreadsheet' });
+  });
+
+  const days = n;
+  osImport = null;
+  saveData();
+  renderDailySalesPanel();
+  notify(`Imported ${days} day${days === 1 ? '' : 's'} from OneStem`);
+}
+
+function osDismissImport() { osImport = null; renderDailySalesPanel(); }
+
+function osImportHtml() {
+  if (typeof osImport === 'undefined' || !osImport) {
+    return `
+      <div class="staging-area" style="margin-top:16px">
+        <h3>Import from OneStem</h3>
+        <p style="color:var(--mist);font-size:0.75rem;margin-bottom:10px">
+          Sales, tax and tips are read per order and split by how the customer paid —
+          card, house account, check. FloraNext&rsquo;s own channels, cash, EPX and Venmo are
+          never touched, so both can be imported into the same December.
+          Nothing is written until you approve it.
+        </p>
+        <button class="btn btn-outline" onclick="document.getElementById('os-export-file').click()">📂 Choose spreadsheet</button>
+        <input type="file" id="os-export-file" accept=".xlsx" style="display:none" onchange="osLoadExport(event)">
+        <div style="font-size:0.72rem;color:var(--mist);margin-top:6px">
+          OneStem &rarr; Sales &rarr; <em>Export Spreadsheet</em>. Its Details sheet carries a date
+          per order, so one file can cover a whole month.
+        </div>
+
+        <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border)">
+          <strong style="font-size:0.82rem">Or paste the day&rsquo;s sales screen</strong>
+          <p style="color:var(--mist);font-size:0.75rem;margin:4px 0 8px">
+            Select the page from the <em>Sales for …</em> heading down past the breakdown, copy, and
+            paste it here. The heading is what tells the import which day it is, so include it —
+            and paste <strong>one day at a time</strong>, because the order rows carry no date of
+            their own. The totals it states are checked against the rows read.
+          </p>
+          <textarea id="os-paste" placeholder="Paste the day here…"></textarea>
+          <button class="btn btn-outline" style="margin-top:6px" onclick="osLoadPaste()">Read pasted day</button>
+        </div>
+      </div>`;
+  }
+
+  const { totals, counted, minD, maxD, changes, checks, problems, identity,
+          splits, unallocated, mode, entries, placed, dayTotal } = osImport;
+  const dayCount = Object.values(osImport.days).reduce((s, m) => s + Object.keys(m).length, 0);
+  const grand = Object.keys(totals).filter(k => k !== '_tips').reduce((s, k) => s + totals[k], 0);
+  const chanLabel = id => (dsChannels().find(c => c.id === id) || {}).label || OS_LABEL[id] || id;
+
+  const checkOff = checks.filter(c => Math.abs(c.ours - c.theirs) > 0.02);
+  const countRows = [];
+  if (mode === 'paste' && entries != null) countRows.push({ label: 'Entries', ours: counted, theirs: entries, n: true });
+  const checkHtml = !(checks.length || countRows.length) ? '' : `
+    <div style="margin-top:12px;padding:10px;border-radius:6px;
+                background:${checkOff.length ? '#fff3cd' : 'var(--paper)'};
+                border:1px solid ${checkOff.length ? '#ffc107' : 'var(--border)'}">
+      <strong style="font-size:0.8rem">${checkOff.length
+        ? 'The report&rsquo;s own totals do not match what was read'
+        : 'Agrees with the report&rsquo;s own totals, column by column'}</strong>
+      <table style="width:100%;font-size:0.75rem;margin-top:6px">
+        <tr style="color:var(--mist)"><td></td><td style="text-align:right">read</td>
+            <td style="text-align:right">report</td><td></td></tr>
+        ${countRows.concat(checks).map(c => `
+          <tr><td>${escHtml(c.label)}</td>
+              <td style="text-align:right">${c.n ? c.ours : fmt(c.ours)}</td>
+              <td style="text-align:right;color:var(--ink-soft)">${c.n ? c.theirs : fmt(c.theirs)}</td>
+              <td style="text-align:right;width:1%">${Math.abs(c.ours - c.theirs) > 0.02 ? '⚠️' : '✓'}</td></tr>`).join('')}
+      </table>
+      ${mode === 'paste' && placed != null ? `
+        <div style="font-size:0.72rem;color:var(--ink-soft);margin-top:6px">
+          The screen also says <strong>${placed} orders</strong>${dayTotal != null ? ` and ${fmt(dayTotal)}` : ''}.
+          That counts orders <em>placed</em> that day, so it is normally fewer than the entries —
+          a refund or a cancellation is an entry too, and a cancelled order may have been placed
+          weeks earlier.
+        </div>` : ''}
+    </div>`;
+
+  // A slipped row is the failure that matters: the paste has a fixed stride, so
+  // one blank cell shifts every column after it and a card sale would be filed
+  // as a house account. Refused and named, never guessed at.
+  const problemHtml = !problems.length ? '' : `
+    <div style="margin-top:12px;padding:10px;border-radius:6px;background:#f8d7da;border:1px solid #dc3545">
+      <strong style="font-size:0.8rem">${problems.length} row${problems.length === 1 ? ' was' : 's were'} not read</strong>
+      <div style="font-size:0.72rem;color:var(--ink-soft);margin-top:4px">
+        A column that should hold money does not, which means the paste slipped a line.
+        Copy the table again rather than trusting what is below.
+      </div>
+      <ul style="margin:6px 0 0 18px;font-size:0.72rem;color:var(--ink-soft);max-height:120px;overflow:auto">
+        ${problems.slice(0, 12).map(p => `<li>${escHtml(String(p.order || 'row ' + p.row))} — ${escHtml(p.why)}</li>`).join('')}
+        ${problems.length > 12 ? `<li>…and ${problems.length - 12} more</li>` : ''}
+      </ul>
+    </div>`;
+
+  const identityHtml = !identity.length ? '' : `
+    <div style="margin-top:12px;padding:10px;border-radius:6px;background:#fff3cd;border:1px solid #ffc107">
+      <strong style="font-size:0.8rem">${identity.length} order${identity.length === 1 ? ' does' : 's do'} not add up</strong>
+      <ul style="margin:6px 0 0 18px;font-size:0.72rem;color:var(--ink-soft);max-height:120px;overflow:auto">
+        ${identity.slice(0, 12).map(o => `<li>${escHtml(o.order)} — ${escHtml(o.why)}</li>`).join('')}
+      </ul>
+    </div>`;
+
+  const unallocHtml = !unallocated ? '' : `
+    <div style="margin-top:12px;padding:10px;border-radius:6px;background:#f8d7da;border:1px solid #dc3545">
+      <strong style="font-size:0.8rem">${unallocated} order${unallocated === 1 ? '' : 's'} with money and no payment method</strong>
+      <div style="font-size:0.72rem;color:var(--ink-soft);margin-top:4px">
+        There is nowhere to file ${unallocated === 1 ? 'it' : 'them'}, so ${unallocated === 1 ? 'it is' : 'they are'}
+        left out of the figures below. Worth looking at in OneStem before importing.
+      </div>
+    </div>`;
+
+  // OneStem reports its own Cash column, and the day book already holds a
+  // hand-typed Cash channel of its own that sits outside every sales-tax
+  // figure by instruction. They are not obviously the same money, so this
+  // says what it did rather than quietly deciding.
+  const cashHtml = !totals['os-cash'] ? '' : `
+    <div style="margin-top:12px;padding:10px;border-radius:6px;background:#fff3cd;border:1px solid #ffc107">
+      <strong style="font-size:0.8rem">OneStem reported ${fmt(totals['os-cash'])} of cash</strong>
+      <div style="font-size:0.72rem;color:var(--ink-soft);margin-top:4px">
+        This is the first time it has. The day book already has its own hand-typed
+        <em>Cash</em> channel, which is kept out of every sales-tax figure here. OneStem&rsquo;s cash
+        is being kept out too, and on its own line — but if the two are the same money,
+        one of them is counting it twice. Worth settling before this becomes a habit.
+      </div>
+    </div>`;
+
+  const splitHtml = !splits ? '' : `
+    <div style="margin-top:12px;padding:8px 10px;border-radius:6px;background:var(--blue-light);font-size:0.75rem">
+      ${splits} order${splits === 1 ? '' : 's'} paid by more than one method. Sales and tax are
+      apportioned by each method&rsquo;s share, in whole cents, so the parts add back to the order exactly.
+    </div>`;
+
+  return `
+    <div class="staging-area" style="margin-top:16px;border:2px solid var(--accent2)">
+      <h3>OneStem ${mode === 'paste' ? 'screen' : 'spreadsheet'} — ${counted} rows, ${minD}${maxD !== minD ? ' to ' + maxD : ''}</h3>
+      <div style="margin:-4px 0 12px;padding:8px 10px;border-radius:6px;background:var(--blue-light);
+                  font-size:0.78rem;color:var(--ink)">
+        <strong>Nothing has been saved yet.</strong> This is what the import would do —
+        press <em>Import ${dayCount} day${dayCount === 1 ? '' : 's'}</em> at the bottom to apply it.
+      </div>
+      <div class="staging-table-wrap">
+        <table>
+          <thead><tr><th>Paid by</th><th style="text-align:right">Sales</th></tr></thead>
+          <tbody>
+            ${Object.keys(totals).filter(k => k !== '_tips')
+              .sort((a, b) => totals[b] - totals[a]).map(id => `
+              <tr><td><strong>${escHtml(chanLabel(id))}</strong></td>
+                  <td class="amount-in" style="text-align:right">${fmt(totals[id])}</td></tr>`).join('')}
+            ${totals._tips ? `<tr><td>Tips</td><td style="text-align:right">${fmt(totals._tips)}</td></tr>` : ''}
+            <tr style="font-weight:600;border-top:2px solid var(--blue-light)">
+              <td>${dayCount} day${dayCount === 1 ? '' : 's'}</td>
+              <td class="amount-in" style="text-align:right">${fmt(grand + (totals._tips || 0))}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div style="font-size:0.72rem;color:var(--mist);margin-top:6px">
+        Tax-exclusive, as the day book keeps it. Collected tax is recorded alongside but is
+        never revenue. The <em>House account payments</em> and <em>Money returned</em> blocks are
+        second views of money already in these rows and are not added.
+      </div>
+      ${problemHtml}
+      ${identityHtml}
+      ${unallocHtml}
+      ${checkHtml}
+      ${cashHtml}
+      ${splitHtml}
+      ${changes.length ? `
+        <div style="margin-top:12px;padding:10px;border-radius:6px;background:#fff3cd;border:1px solid #ffc107">
+          <strong style="font-size:0.8rem">${changes.length} day${changes.length === 1 ? '' : 's'} will change</strong>
+          <div style="font-size:0.72rem;color:var(--ink-soft);margin-top:4px">
+            OneStem figures are replaced for every day read. FloraNext, cash, EPX and Venmo are untouched.
+          </div>
+          <ul style="margin:6px 0 0 18px;font-size:0.75rem;color:var(--ink-soft);max-height:160px;overflow:auto">
+            ${changes.slice(0, 60).map(c => {
+              const [y, m] = c.key.split('-');
+              return `<li>${y}-${String(+m + 1).padStart(2, '0')}-${String(c.d).padStart(2, '0')}:
+                      ${fmt(c.had)} → ${fmt(c.will)} <span style="color:${c.will > c.had ? 'var(--green)' : 'var(--red)'}">
+                      (${c.will > c.had ? '+' : ''}${fmt(c.will - c.had)})</span></li>`;
+            }).join('')}
+            ${changes.length > 60 ? `<li>…and ${changes.length - 60} more</li>` : ''}
+          </ul>
+        </div>` : ''}
+
+      <div style="margin-top:12px;display:flex;gap:8px">
+        <button class="btn btn-primary" onclick="osApplyImport()">Import ${dayCount} day${dayCount === 1 ? '' : 's'}</button>
+        <button class="btn btn-outline" onclick="osDismissImport()">Cancel</button>
+      </div>
+    </div>`;
+}
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { OS_PAY_CHANNEL, OS_LABEL, OS_BASE_COLS, osIds, osMoney, osLooksMoney,
                      osParseDate, osIso, osSplitCents, osAllocate, osNameColumns,
-                     osReadOrders, osCheckOrders, osBuildDays, osParsePaste, osParseWorkbook };
+                     osReadOrders, osCheckOrders, osBuildDays, osParsePaste, osParseWorkbook, osColumnSums, OS_CUTOVER_KEY, osMonthKeyAtOrAfter };
 }

@@ -144,7 +144,10 @@ console.log('\nit only counts Venmo rows, and only the right categories');
 console.log('\nthe month still reports its own state correctly');
 {
   const a = app();
-  const n = get(a, 'DS_CLOSE_STEPS.length');
+  // The count the panel works from, not the full table: steps now carry a
+  // month window, and August 2026 is before OneStem existed, so DS_CLOSE_STEPS
+  // is one longer than this month's checklist.
+  const n = get(a, 'dsCloseSteps(2026, 7).length');
   const html = a.sb.dsMonthStatusHtml(2026, 7);
   // "all five done" was hardcoded; with a sixth step it would have been a lie
   // the moment the checklist was finished.
@@ -153,7 +156,7 @@ console.log('\nthe month still reports its own state correctly');
   t('no hardcoded "all five"', !/all five/.test(html));
 
   // Finish every step and the summary must agree.
-  get(a, 'DS_CLOSE_STEPS').forEach(s => a.sb.dsToggleDone(2026, 7, s.id));
+  get(a, 'dsCloseSteps(2026, 7)').forEach(s => a.sb.dsToggleDone(2026, 7, s.id));
   vm.runInContext(`appData.transactions['${AUG}'] = [
     { id: 'b', date: '2026-08-31', desc: 'Stripe fees', category: 'Payment Processing',
       vendor: 'Stripe', amount: 8157, type: 'out' }];`, a.sb);
