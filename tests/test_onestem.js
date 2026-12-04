@@ -144,6 +144,59 @@ const bent = OS.osParsePaste(paste(HEAD, bentRows));
 const br = OS.osReadOrders(bent.names, bent.rows, bent.date);
 okTrue('a row that does not add up is reported', OS.osCheckOrders(br.orders).length === 1);
 
+// ---------------------------------------------------------------------------
+// The two columns that are inside Total sales but not inside the base
+// ---------------------------------------------------------------------------
+// Both of these shapes reported 'does not add up' on a perfectly good day.
+// The amounts are invented -- this repo is public -- but the shapes are the
+// real ones. A web order's OneStem Payable is the customer's service charge
+// plus tax on it: 7.99 x 1.08375 = 8.66, computed at the DELIVERY
+// jurisdiction's rate and appearing in no tax column at all. A wire sent out
+// is booked as negative products and delivery against the wire column,
+// netting to nothing.
+//
+// They go in the identity check and NOT in the taxable base, which is the
+// whole point: 8.66 is already tax-inclusive, so adding it to the base would
+// file tax on tax.
+const webRow = ['#10021', 'A Customer', 'Order placed', '$120.00', '$0.00', '$15.00',
+                '$0.00', '$11.31', '$10.00', '$8.66', '$0.00',
+                '$164.97', '$0.00', '$0.00', '$164.97', '$0.00', '$164.97'];
+const wireRow = ['#10022', 'A Customer', 'Outgoing wire sent', '-$200.00', '$0.00', '-$20.00',
+                 '$0.00', '$0.00', '$0.00', '$0.00', '$220.00',
+                 '$0.00', '$0.00', '$0.00', '$0.00', '$0.00', '$0.00'];
+const extraCols = OS.osParsePaste(paste(HEAD, [webRow, wireRow]));
+const xr = OS.osReadOrders(extraCols.names, extraCols.rows, extraCols.date);
+ok('a web order and a wire both read', xr.orders.length, 2);
+ok('and both pass the identity now the two columns are counted', OS.osCheckOrders(xr.orders), []);
+ok('the service charge is NOT in the taxable base — 8.66 is already tax-inclusive',
+   xr.orders[0].base, 135);
+ok('the wire nets to nothing rather than to minus its own value', xr.orders[1].comp, 0);
+
+// What it looked like before: the payable left out of the check reported the
+// service charge as a shortfall, and the wire as a negative order.
+const naive = o => Math.round((o.base + o.tax + o.tips) * 100) / 100;
+ok('without the fix the web order was 8.66 short', Math.round((xr.orders[0].total - naive(xr.orders[0])) * 100) / 100, 8.66);
+ok('and the wire read as minus its own value', naive(xr.orders[1]), -220);
+
+// The payable still reaches the day book, because allocation works off the
+// PAYMENT columns rather than off the base -- the card took the whole total.
+const xd = OS.osBuildDays(xr.orders);
+ok('the day is the full gross the card took', Math.round((xd.days['2026-11'][1]['os-card'].s
+   + xd.days['2026-11'][1]['os-card'].t + (xd.days['2026-11'][1]._tips || 0)) * 100) / 100, 164.97);
+ok('with only the products and delivery taxable', xd.days['2026-11'][1]['os-card'].x, 135);
+
+// FOUR MORE COLUMNS EXIST AND ARE UNTESTED, deliberately noted rather than
+// guessed at: FSN F2F Orders, Condolences Orders, Commission and Wire Payout
+// are all zero on every export seen so far, so nothing here proves whether
+// they sit inside Total sales. When one is first non-zero the identity check
+// will say so by name, which is the right way round -- a loud complaint rather
+// than a quiet misfiling.
+ok('the check knows about exactly the two columns proven to be inside Total sales',
+   OS.OS_CHECK_COLS, ['products', 'discounts', 'delivery', 'relay charges',
+                      'onestem payable', 'outgoing wire orders']);
+ok('and the taxable base is still only the four', OS.OS_BASE_COLS,
+   ['products', 'discounts', 'delivery', 'relay charges']);
+
 // The screen DROPS a payment column it has no activity for, so a narrower
 // table is normal and must still read.
 const NARROW = HEAD.filter(h => h !== 'Check' && h !== 'Cash');
@@ -166,18 +219,55 @@ if (!xlsxPath) {
   const wb = await X.xlsxRead(fs.readFileSync(xlsxPath));
   const A = OS.osParseWorkbook(wb);
   const ra = OS.osReadOrders(A.names, A.rows, null);
-  ok('real export: 14 rows read', ra.orders.length, 14);
+  ok('real export: every row in the file was read', ra.orders.length, A.rows.length);
   ok('real export: no problems', ra.problems, []);
   ok('real export: every row passes the identity', OS.osCheckOrders(ra.orders), []);
   const ba = OS.osBuildDays(ra.orders);
   const day = ba.days['2026-11'][1];
   const sales = r2(Object.keys(day).filter(k => k[0] !== '_').reduce((s, k) => s + day[k].s, 0));
   const tax = r2(Object.keys(day).filter(k => k[0] !== '_').reduce((s, k) => s + day[k].t, 0));
-  ok('real export: the day is 417.00 tax-exclusive', sales, 417);
-  ok('real export: tax is 31.57', tax, 31.57);
-  ok('real export: it ties to the report\'s own Total sales', r2(sales + tax), A.stated['total sales']);
+  ok("real export: the day is the report's total less its own tax and tips",
+     sales, r2(A.stated['total sales'] - A.stated['sales tax'] - (A.stated['tips'] || 0)));
+  ok("real export: tax ties to the report's own Sales tax", tax, A.stated['sales tax']);
+  ok('real export: it ties to the report\'s own Total sales',
+     r2(sales + tax + (day._tips || 0)), A.stated['total sales']);
   ok('real export: card and house only, no cash channel invented', Object.keys(day).sort(), ['os-card', 'os-house']);
   ok('real export: nothing unallocated', ba.unallocated, 0);
+
+  // The day that produced the false alarm. Dec 3 carries two web orders and
+  // two outgoing wires, and before the fix it reported '4 orders do not add
+  // up' -- while the day book was right throughout, which is what made it
+  // worth tracking down rather than dismissing.
+  const dec3 = F.findFile('sales-summary-2026-12-03-to-2026-12-03*.xlsx');
+  if (dec3) {
+    const C = OS.osParseWorkbook(await X.xlsxRead(fs.readFileSync(dec3)));
+    const rc = OS.osReadOrders(C.names, C.rows, null);
+    ok('Dec 3: every row read, none unreadable',
+       [rc.orders.length, rc.problems.length], [C.rows.length, 0]);
+    ok('Dec 3: every row adds up — the four false alarms are gone', OS.osCheckOrders(rc.orders), []);
+    const bc = OS.osBuildDays(rc.orders);
+    const d3 = bc.days['2026-11'][3];
+    const ks = Object.keys(d3).filter(x => x[0] !== '_');
+    const s3 = r2(ks.reduce((a, x) => a + d3[x].s, 0));
+    const t3 = r2(ks.reduce((a, x) => a + d3[x].t, 0));
+    ok("Dec 3: and it still ties to the report's own Total sales",
+       r2(s3 + t3 + (d3._tips || 0)), C.stated['total sales']);
+    // Worked out from the file rather than stated, so re-exporting the same
+    // day cannot break it: the taxable base is the four base columns on the
+    // rows that charged tax, and nothing else reaches it. The service charge
+    // sits inside Total sales but is already tax-inclusive, and an outgoing
+    // wire's reclass row carries no tax of its own.
+    const ti = C.names.indexOf('sales tax');
+    const bi = OS.OS_BASE_COLS.map(n => C.names.indexOf(n));
+    const wantX = r2(C.rows.reduce((a, r) => Math.abs(OS.osMoney(r[ti])) > 0.005
+      ? a + bi.reduce((b, i) => b + OS.osMoney(r[i]), 0) : a, 0));
+    ok('Dec 3: the taxable base is the base columns on taxed rows alone',
+       r2(ks.reduce((a, x) => a + d3[x].x, 0)), wantX);
+    ok('Dec 3: the service charge is live, so that exclusion is really tested',
+       C.stated['onestem payable'] > 0, true);
+    ok('Dec 3: and so is the outgoing wire', C.stated['outgoing wire orders'] > 0, true);
+    ok('Dec 3: nothing unallocated', bc.unallocated, 0);
+  }
 
   // The screen paste of the same day, if it was kept alongside.
   const pastePath = F.findFile('onestem-dec01-paste.txt');

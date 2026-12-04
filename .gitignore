@@ -16,10 +16,17 @@ Chase*.csv
 activity*.csv
 *.ofx
 *.qfx
+# OneStem, under the names it hands out. These are spreadsheets rather than
+# CSVs, which is how the shape above came to miss them: the day book, the sales
+# tax report and the deposit report are every sale, its tax and its fee.
+sales-summary-*.xlsx
+sales-tax-report-*.xlsx
+credit-card-deposit-report-*.xlsx
 
 # Scratch copies used while checking a change in the browser
 x-*.json
 x-*.csv
+x-*.xlsx
 
 node_modules/
 .DS_Store

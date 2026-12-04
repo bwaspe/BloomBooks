@@ -57,6 +57,26 @@ const OS_LABEL = {
 // and relay are taxable; tips never are.
 const OS_BASE_COLS = ['products', 'discounts', 'delivery', 'relay charges'];
 
+// TWO MORE COLUMNS ARE INSIDE TOTAL SALES, AND NEITHER BELONGS IN THE BASE.
+//
+// 'OneStem payable' is the service charge a web customer pays at checkout plus
+// the sales tax on it -- and the tax is NOT in the Sales tax column, so adding
+// the payable to the taxable base would file tax on a figure that is already
+// tax-inclusive. 'Outgoing wire orders' is what another florist is paid to
+// fill an order taken here; it is money out, and it is the one column OneStem
+// records against a 0% tax rate.
+//
+// They still have to be in the IDENTITY CHECK, because Total sales contains
+// them. Leaving them out reported '4 orders do not add up' on a perfectly good
+// December day: two web orders short by their service charge, which is the
+// charge times the delivery jurisdiction's tax rate (7.99 x 1.08375 = 8.66),
+// and two wire orders reading as the negative of their own value. The day
+// book itself was right throughout: osAllocate works off the payment columns,
+// not off these. So the check gets its own component list and OS_BASE_COLS is
+// left alone -- which is the distinction, and the reason for two constants
+// rather than one.
+const OS_CHECK_COLS = OS_BASE_COLS.concat(['onestem payable', 'outgoing wire orders']);
+
 const osIds = () => new Set(Object.values(OS_PAY_CHANNEL));
 
 const osMoney = v => {
@@ -175,6 +195,7 @@ function osReadOrders(names, rows, fallbackDate) {
     .map(n => ({ col: at(n), id: OS_PAY_CHANNEL[n], name: n }))
     .filter(p => p.col >= 0);
   const baseCols = OS_BASE_COLS.map(n => at(n)).filter(i => i >= 0);
+  const checkCols = OS_CHECK_COLS.map(n => at(n)).filter(i => i >= 0);
 
   const orders = [], problems = [];
   rows.forEach((r, k) => {
@@ -183,7 +204,7 @@ function osReadOrders(names, rows, fallbackDate) {
     if (!dt) { problems.push({ row: k, why: 'no date' }); return; }
 
     // Every money cell must look like money, or the stride slipped.
-    const moneyIdx = [iTotal, iTotal2, iTax, iTips].concat(payCols.map(p => p.col), baseCols)
+    const moneyIdx = [iTotal, iTotal2, iTax, iTips].concat(payCols.map(p => p.col), checkCols)
       .filter(i => i >= 0);
     const notMoney = moneyIdx.filter(i => !osLooksMoney(r[i]));
     if (notMoney.length) {
@@ -196,6 +217,7 @@ function osReadOrders(names, rows, fallbackDate) {
     const tax = osMoney(r[iTax]);
     const tips = iTips >= 0 ? osMoney(r[iTips]) : 0;
     const base = baseCols.reduce((s, i) => s + osMoney(r[i]), 0);
+    const checkBase = checkCols.reduce((s, i) => s + osMoney(r[i]), 0);
     const pays = {};
     payCols.forEach(p => { pays[p.id] = osMoney(r[p.col]); });
 
@@ -211,7 +233,7 @@ function osReadOrders(names, rows, fallbackDate) {
       activity: iAct >= 0 ? String(r[iAct] || '').trim() : '',
       total, tax, tips, base, taxed, pays,
       total2: iTotal2 >= 0 ? osMoney(r[iTotal2]) : null,
-      comp: Math.round((base + tax + tips) * 100) / 100,
+      comp: Math.round((checkBase + tax + tips) * 100) / 100,
       paySum: Math.round(payCols.reduce((s, p) => s + osMoney(r[p.col]), 0) * 100) / 100,
     });
   });
@@ -727,7 +749,7 @@ function osImportHtml() {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { OS_PAY_CHANNEL, OS_LABEL, OS_BASE_COLS, osIds, osMoney, osLooksMoney,
+  module.exports = { OS_PAY_CHANNEL, OS_LABEL, OS_BASE_COLS, OS_CHECK_COLS, osIds, osMoney, osLooksMoney,
                      osParseDate, osIso, osSplitCents, osAllocate, osNameColumns,
                      osReadOrders, osCheckOrders, osBuildDays, osParsePaste, osParseWorkbook, osColumnSums, OS_CUTOVER_KEY, osMonthKeyAtOrAfter };
 }
