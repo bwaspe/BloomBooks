@@ -1676,6 +1676,13 @@ const DS_CLOSE_STEPS = [
   { id: 'os',      name: 'OneStem sales', from: DS_OS_FIRST,
     how: 'OneStem → Sales → Export Spreadsheet, by date range. Upload it ' +
          'below, or paste the daily sales screen a day at a time' },
+  // The sales step above says what the shop CHARGED. This one says what it
+  // kept: card processing and OneStem's own cut are both netted out of each
+  // deposit, so neither appears in the bank as itself and neither is deducted
+  // anywhere unless it is entered from this report.
+  { id: 'deposits', name: 'OneStem deposit fees', from: DS_OS_FIRST,
+    how: 'OneStem → Credit card deposits → Export, a few days past month end ' +
+         'so the last day has settled. Upload it below' },
   { id: 'epx',     name: 'EPX statement',
     how: 'PaymentsHub → Statements → the monthly PDF' },
   { id: 'fee',     name: 'Stripe fee entered',
@@ -1751,6 +1758,17 @@ function dsAutoStep(id, year, month) {
   if (id === 'fee') {
     const rows = (appData.transactions[`${year}-${month}`] || []).filter(t =>
       t.type === 'out' && /stripe/i.test((t.vendor || '') + ' ' + (t.desc || '')));
+    if (!rows.length) return { done: false, detail: '' };
+    const total = rows.reduce((s, t) => s + t.amount, 0);
+    return { done: true, detail: fmt(total) + (rows.length > 1 ? ` across ${rows.length} rows` : '') };
+  }
+  // Read off the ledger for the same reason the Stripe fee is: the only thing
+  // that makes this step true is a row in the books, so a tick that says
+  // otherwise is a tick that lies. Both rows are named so a month that got one
+  // and not the other shows it.
+  if (id === 'deposits') {
+    const rows = (appData.transactions[`${year}-${month}`] || []).filter(t =>
+      t.type === 'out' && /onestem/i.test((t.vendor || '') + ' ' + (t.desc || '')));
     if (!rows.length) return { done: false, detail: '' };
     const total = rows.reduce((s, t) => s + t.amount, 0);
     return { done: true, detail: fmt(total) + (rows.length > 1 ? ` across ${rows.length} rows` : '') };
@@ -2061,6 +2079,7 @@ function renderDailySalesPanel() {
     ${fnImportHtml()}
     ${typeof osImportHtml === 'function' ? osImportHtml() : ''}
     ${dsImportHtml()}
+    ${typeof dpPanelHtml === 'function' ? dpPanelHtml() : ''}
     ${typeof epxPanelHtml === 'function' ? epxPanelHtml() : ''}
     ${typeof sfPanelHtml === 'function' ? sfPanelHtml() : ''}
     ${typeof vmPanelHtml === 'function' ? vmPanelHtml() : ''}
