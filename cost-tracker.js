@@ -425,15 +425,49 @@ const CT_GENERIC_FAMILY_MODIFIERS = ['mini','spray','garden','standard','dwarf',
 // BY MAJORITY, never most recent, for the same reason: one slip must not flip
 // an item that forty invoices agree about. A tie answers nothing and falls
 // through to the keywords, which is the honest result when the book is split.
+// Lookups that last for ONE draw of a screen, and only that long.
+//
+// The dashboard's stem-unit check asks, for each of ~2,200 lines, what that
+// flower usually costs a stem -- which walks every line of every invoice --
+// and for each line with no family set, what that item was filed as before --
+// which walks every line of every invoice again. Search inside search inside
+// search: one draw made ~15 million name comparisons and froze the page for
+// 7-13 seconds on the 2026 book, after nearly every cost-tracker action,
+// since those actions redraw the dashboard whether or not it is showing.
+//
+// So within a draw, each answer is worked out once. Scoped to the draw rather
+// than kept until the next save because nothing edits ctData while a screen is
+// drawing, whereas a cache that outlived the draw would have to be told about
+// every place that sets a family or swaps ctData -- and the first one missed
+// would show stale figures with no sign anything was wrong. Outside a draw
+// (and so in the tests, which change data between calls) nothing is cached and
+// every function answers exactly as it always did.
+let ctLookups = null;
+function ctWithLookups(fn) {
+  if (ctLookups) return fn();          // already inside a draw: share its lookups
+  ctLookups = { prior: null, stemCostAll: null };
+  try { return fn(); } finally { ctLookups = null; }
+}
+// Item name key -> { family: count }, from one pass over every invoice line.
+function ctPriorCounts() {
+  if (ctLookups && ctLookups.prior) return ctLookups.prior;
+  const byKey = new Map();
+  (ctData.invoices || []).forEach(inv => (inv.items || []).forEach(it => {
+    const f = String(it.family || '').trim();
+    if (!f) return;
+    const k = ctCatalogKey(it.name || '');
+    let counts = byKey.get(k);
+    if (!counts) byKey.set(k, counts = {});
+    counts[f] = (counts[f] || 0) + 1;
+  }));
+  if (ctLookups) ctLookups.prior = byKey;
+  return byKey;
+}
+
 function ctPriorFamily(name) {
   const key = ctCatalogKey(name);
   if (!key) return '';
-  const counts = {};
-  (ctData.invoices || []).forEach(inv => (inv.items || []).forEach(it => {
-    if (ctCatalogKey(it.name || '') !== key) return;
-    const f = String(it.family || '').trim();
-    if (f) counts[f] = (counts[f] || 0) + 1;
-  }));
+  const counts = ctPriorCounts().get(key) || {};
   let best = '', bestN = 0, tied = false;
   Object.keys(counts).forEach(f => {
     if (counts[f] > bestN) { best = f; bestN = counts[f]; tied = false; }
@@ -3409,16 +3443,34 @@ function ctPriceBasis(item) {
 function ctFamilyStemCost(family) {
   const key = ctFamilyKey(family);
   if (!key) return 0;
-  const per = [];
+  // Inside a draw, every family's median comes from ONE pass over the lines,
+  // instead of one pass per family asked about.
+  if (ctLookups) {
+    if (!ctLookups.stemCostAll) ctLookups.stemCostAll = ctStemCostMedians(null);
+    return ctLookups.stemCostAll.get(key) || 0;
+  }
+  return ctStemCostMedians(key).get(key) || 0;
+}
+// Median price of one stem per family key; just `only` when one is given.
+function ctStemCostMedians(only) {
+  const perByKey = new Map();
   (ctData.invoices || []).forEach(inv => (inv.items || []).forEach(it => {
-    if (ctFamilyKey(ctItemFamily(it)) !== key) return;
+    const k = ctFamilyKey(ctItemFamily(it));
+    if (!k || (only && k !== only)) return;
     const stems = ctLineStems(it).stems;
     const total = ctLineTotal(it);
-    if (stems > 1 && total > 0) per.push(total / stems);
+    if (!(stems > 1 && total > 0)) return;
+    let per = perByKey.get(k);
+    if (!per) perByKey.set(k, per = []);
+    per.push(total / stems);
   }));
-  if (per.length < 3) return 0;
-  per.sort((a, b) => a - b);
-  return per[Math.floor(per.length / 2)];
+  const medians = new Map();
+  perByKey.forEach((per, k) => {
+    if (per.length < 3) return;
+    per.sort((a, b) => a - b);
+    medians.set(k, per[Math.floor(per.length / 2)]);
+  });
+  return medians;
 }
 
 // A Stem or Each line whose quantity is really BUNCHES.
@@ -4976,7 +5028,8 @@ function ctExplainedPaymentsHtml(rows) {
     </div>`;
 }
 
-function renderCtDashboard() {
+function renderCtDashboard() { return ctWithLookups(renderCtDashboardNow); }
+function renderCtDashboardNow() {
   renderCtStorageWarning();
   renderCtMissingInvoices();
   renderCtSupplierAccount();
@@ -5389,7 +5442,8 @@ async function ctPushWeeklySummary() {
   } catch(e) { /* fails silently — a missed daily push just means the digest uses slightly older numbers */ }
 }
 
-function ctBuildAlerts() {
+function ctBuildAlerts() { return ctWithLookups(ctBuildAlertsNow); }
+function ctBuildAlertsNow() {
   // For each item, find the two most recent prices and compare
   const itemMap = {}; // name → [ {date, supplier, price} ]
   [...ctData.invoices].sort((a,b)=>ctEffDate(a).localeCompare(ctEffDate(b))).forEach(inv => {
@@ -6073,7 +6127,8 @@ function renderCtCostChart() {
   });
 }
 
-function renderCtPrices() {
+function renderCtPrices() { return ctWithLookups(renderCtPricesNow); }
+function renderCtPricesNow() {
   renderCtCostChart();
   const search = (document.getElementById('ct-price-search')?.value||'').toLowerCase();
   const cat = document.getElementById('ct-price-cat')?.value || 'all';
