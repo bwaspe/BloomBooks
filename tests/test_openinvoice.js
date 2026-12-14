@@ -98,7 +98,8 @@ vm.runInNewContext(cfg + '\n' + rp + '\n' + ct + `
     return h;
   })();
 
-  // 5 + 6. The two holiday tables, rendered through the real reports.js
+  // 5 + 6. The holiday tables, rendered through the real reports.js. There
+  // were two of them saying nearly the same thing; they are one now.
   var hcHtml = '', hcQty = '';
   var yr = 2026, month = 1;
   for (var y = 2024; y <= 2026; y++) {
@@ -109,7 +110,17 @@ vm.runInNewContext(cfg + '\n' + rp + '\n' + ct + `
   }
   var cost = hcInvoiceCost(yr, month);
   var qty  = hcQtyByType(yr, month);
-  hcQty = hcQtyHtml(yr, month);
+  hcQty = hcBoughtHtml(yr, month);
+
+  // The invoice-pinning list. It asked which holiday each invoice belongs to
+  // and named each one as plain text, with no way to look at the thing being
+  // classified -- exactly the mistake this file exists to catch, and the one
+  // the owner reported. Rendered through hcCostHtml with the row expanded.
+  hcOpen = yr + '-' + month;
+  var pinHtml = hcCostHtml();
+  var pinList = cost ? cost.list : [];
+  var pinReached = pinList.filter(function (iv) {
+    return pinHtml.indexOf("ctOpenInvoice('" + iv.id + "')") >= 0; }).length;
 
   __OUT__({
     invoiceCount: ctData.invoices.length,
@@ -129,6 +140,8 @@ vm.runInNewContext(cfg + '\n' + rp + '\n' + ct + `
                   withId: qty ? qty.unresolved.filter(function(u){ return !!u.invId; }).length : 0,
                   allReal: qty ? qty.unresolved.every(function(u){ return !!ids[u.invId]; }) : false,
                   htmlHasOpen: hcQty.indexOf('ctOpenInvoice') >= 0 },
+    pinning: { rows: pinList.length, reached: pinReached, ok: allReal(opened(pinHtml)),
+               expanded: pinHtml.indexOf('Which holiday each invoice counts toward') >= 0 },
     // A missing id must render nothing rather than a button that opens nothing.
     blankIsSilent: ctOpenLineBtn(null) === '' && ctOpenLineBtn('') === '' &&
                    ctOpenLineBtn(undefined) === '',
@@ -167,6 +180,12 @@ t('Holiday "no stem count" — the prose said fix it on the invoice',
   out.unresolved.withId + '/' + out.unresolved.n);
 t('  and now there is a way to', out.unresolved.htmlHasOpen);
 t('  reaching real invoices', out.unresolved.allReal);
+t('Holiday "which holiday each invoice counts toward" — the row expands',
+  out.pinning.expanded);
+t('  and every invoice it asks you to classify can be opened',
+  out.pinning.rows > 0 && out.pinning.reached === out.pinning.rows,
+  out.pinning.reached + '/' + out.pinning.rows);
+t('  reaching real invoices', out.pinning.ok);
 
 console.log('\nand it fails safely');
 t('no id renders nothing, not a button that opens nothing', out.blankIsSilent);

@@ -607,41 +607,90 @@ function hcExportQty(month) {
   notify('Holiday buying exported');
 }
 
-function hcCompareHtml(month) {
+// What was bought, by type -- ONE table, where there were two.
+//
+// There used to be "How many flowers, by type" for the open year, and then the
+// same breakdown again across years underneath it. Nearly the same table
+// twice: reading either one meant reading the other to find out whether a
+// number was high or low, which is the only question anybody asks of it. They
+// are merged here -- a row per type, with its colours under it, a stems and a
+// cost column for every year that has invoices, the change between the two
+// most recent, and the open year's cost per stem.
+//
+// Cost per stem is the one figure the year-over-year table never carried, and
+// the whole reason the single-year one existed. It stays single-year on
+// purpose: a per-stem price is what you check a quote against today, and a
+// column of them per year would push the table past readable for a figure
+// nobody compares that way.
+function hcBoughtHtml(year, month) {
   const cmp = hcCompareByType(month);
-  if (!cmp) return '';
+  if (!cmp || !cmp.years.length) return '';
+  const q = hcQtyByType(year, month);          // the open year, for per-stem and the loose ends
   const num = n => (n || 0).toLocaleString('en-US');
   const ys = cmp.years;
   const a = ys[ys.length - 2], b = ys[ys.length - 1];
+
+  // Per stem, and the "colour not recorded" variety names, both belong to the
+  // OPEN year only, so they are looked up by type (and type+colour) rather
+  // than carried through the year-over-year shape, which has no room for them.
+  const SEP = '\u0000';
+  const perStem = {}, names = {};
+  if (q) q.rows.forEach(r => {
+    if (r.stems) perStem[r.type] = r.stemCost / r.stems;
+    if (r.stems && r.bunches) perStem[r.type + '~mixed'] = 1;
+    r.colors.forEach(c => {
+      const k = r.type + SEP + c.color;
+      if (c.stems) perStem[k] = c.stemCost / c.stems;
+      if (c.stems && c.bunches) perStem[k + '~mixed'] = 1;
+      if (c.names && c.names.length) names[k] = c.names;
+    });
+  });
 
   // Change is shown only between the two most recent years, and only where both
   // carry a figure. A percentage against a year with no invoices would measure
   // the paperwork, not the buying.
   const change = (pa, pb, key) => {
-    if (ys.length < 2 || !pa || !pb || !pa[key] || !pb[key]) return '<span style="color:var(--mist)">—</span>';
+    if (ys.length < 2 || !pa || !pb || !pa[key] || !pb[key]) return '<span style="color:var(--mist)">&mdash;</span>';
     const pct = (pb[key] - pa[key]) / pa[key] * 100;
     if (Math.abs(pct) < 0.5) return '<span style="color:var(--mist)">level</span>';
     return `<span style="color:${pct > 0 ? 'var(--red)' : 'var(--green)'}">${pct > 0 ? '+' : ''}${pct.toFixed(0)}%</span>`;
   };
   const cell = d => d
-    ? `${d.stems ? num(d.stems) : '—'}${d.bunches ? ` <span style="color:var(--mist)">+${num(d.bunches)} bu</span>` : ''}`
-    : '<span style="color:var(--mist)">—</span>';
-  const row = (label, per, indent) => `
+    ? `${d.stems ? num(d.stems) : '&mdash;'}${d.bunches ? ` <span style="color:var(--mist)">+${num(d.bunches)} bu</span>` : ''}`
+    : '<span style="color:var(--mist)">&mdash;</span>';
+  const stemCell = key => perStem[key]
+    ? '$' + perStem[key].toFixed(2) + (perStem[key + '~mixed'] ? '<span style="color:var(--mist)">*</span>' : '')
+    : '<span style="color:var(--mist)">&mdash;</span>';
+
+  // A variety no invoice ever names a colour for is asked about rather than
+  // filed under the nearest guess. Answering once teaches it for good.
+  const label = (text, key) => {
+    const n = names[key];
+    if (!n || !n.length) return escHtml(text);
+    return escHtml(text) + ' &mdash; ' + n.slice(0, 6).map(v =>
+      `<a href="#" onclick="ctSetRoseColor('${hcArg(v)}');return false"
+          style="color:var(--link)" title="Tell BloomBooks what colour this is">${escHtml(v)}</a>`).join(', ');
+  };
+
+  const row = (text, per, key, indent) => `
     <tr${indent ? ' style="color:var(--mist)"' : ''}>
-      <td style="padding-left:${indent ? 18 : 0}px">${escHtml(label)}</td>
+      <td style="padding-left:${indent ? 18 : 0}px">${label(text, key)}</td>
       ${ys.map(y => `<td style="text-align:right">${cell(per[y])}</td>`).join('')}
       <td style="text-align:right">${change(per[a], per[b], 'stems')}</td>
-      ${ys.map(y => `<td style="text-align:right">${per[y] ? fmt(per[y].cost) : '—'}</td>`).join('')}
+      ${ys.map(y => `<td style="text-align:right">${per[y] ? fmt(per[y].cost) : '&mdash;'}</td>`).join('')}
       <td style="text-align:right">${change(per[a], per[b], 'cost')}</td>
+      <td style="text-align:right">${stemCell(key)}</td>
     </tr>`;
 
+  const mixed = q && q.stems && q.bunches;
   return `
-    <div class="hc-compare" style="margin-top:16px">
+    <div class="hc-bought" style="margin-top:4px">
       <div style="display:flex;align-items:baseline;gap:12px;flex-wrap:wrap">
-        <strong style="font-size:0.8rem">${escHtml(hcHolidayLabel(month))} — what was bought${
-          ys.length > 1 ? ', year over year' : ''}</strong>
+        <strong style="font-size:0.8rem">What was bought, by type</strong>
         <span style="font-size:0.7rem;color:var(--mist)">
-          only years with invoices appear${ys.length < 2 ? ' — one so far' : ''}</span>
+          ${ys.length > 1
+            ? 'every year with invoices, newest change shown'
+            : 'one year with invoices so far'} &middot; per stem is ${year}</span>
         <span style="margin-left:auto;display:flex;gap:8px">
           <button class="btn btn-outline btn-sm no-print" onclick="hcExportQty(${month})">Export CSV</button>
           <button class="btn btn-outline btn-sm no-print" onclick="window.print()">Print</button>
@@ -654,6 +703,7 @@ function hcCompareHtml(month) {
               <th style="text-align:left" rowspan="2">Type</th>
               <th colspan="${ys.length + 1}" style="text-align:center">Stems</th>
               <th colspan="${ys.length + 1}" style="text-align:center">Cost</th>
+              <th rowspan="2" style="text-align:right">Per stem<br><span style="font-weight:400">${year}</span></th>
             </tr>
             <tr style="color:var(--mist)">
               ${ys.map(y => `<th style="text-align:right">${y}</th>`).join('')}
@@ -663,114 +713,65 @@ function hcCompareHtml(month) {
             </tr>
           </thead>
           <tbody>
-            ${cmp.rows.map(r => row(r.type, r.per, false) +
-                r.colors.map(c => row(c.color, c.per, true)).join('')).join('')}
+            ${cmp.rows.map(r => row(r.type, r.per, r.type, false) +
+                r.colors.map(c => row(c.color, c.per, r.type + SEP + c.color, true)).join('')).join('')}
             <tr style="font-weight:600;border-top:1px solid var(--border)">
               <td>Total</td>
               ${ys.map(y => `<td style="text-align:right">${cell(cmp.totals[y])}</td>`).join('')}
               <td style="text-align:right">${change(cmp.totals[a], cmp.totals[b], 'stems')}</td>
               ${ys.map(y => `<td style="text-align:right">${fmt(cmp.totals[y].cost)}</td>`).join('')}
               <td style="text-align:right">${change(cmp.totals[a], cmp.totals[b], 'cost')}</td>
+              <td style="text-align:right">${q && q.stems ? '$' + (q.stemCost / q.stems).toFixed(2) : '&mdash;'}</td>
             </tr>
           </tbody>
         </table>
       </div>
+      ${mixed ? `
+        <div style="font-size:0.7rem;color:var(--mist);margin-top:6px">
+          * Cost per stem covers only the lines whose stem count is known.
+          ${num(q.unresolved.reduce((n, u) => n + u.bunches, 0))} units below have none on file,
+          so they carry cost but no stems and are left out of that figure rather than skewing it.${
+            q.byBunch ? ` A further ${num(q.byBunch)} bunches are families you count by the
+            bunch, which are settled rather than missing.` : ''}
+        </div>
+        <details style="margin-top:6px">
+          <summary style="font-size:0.72rem;color:var(--link);cursor:pointer">
+            Show the ${q.unresolved.length} line${q.unresolved.length === 1 ? '' : 's'}
+            with no stem count</summary>
+          <div style="max-height:220px;overflow:auto;margin-top:4px">
+            <table style="width:100%;font-size:0.72rem">
+              <thead><tr style="color:var(--mist)">
+                <th style="text-align:left">Item</th><th style="text-align:right">Qty</th>
+                <th style="text-align:left">Unit</th><th style="text-align:right">Counted as</th>
+                <th style="text-align:right">Cost</th><th style="text-align:left">Date</th>
+                <th></th><th></th>
+              </tr></thead>
+              <tbody>
+                ${q.unresolved.map(u => `
+                  <tr><td>${escHtml(String(u.name).slice(0, 40))}</td>
+                      <td style="text-align:right">${u.qty}</td>
+                      <td>${escHtml(u.uom || '')}${u.per ? ' &times;' + u.per : ''}</td>
+                      <td style="text-align:right">${num(u.bunches)} bu</td>
+                      <td style="text-align:right">${fmt(u.cost)}</td>
+                      <td>${escHtml(u.date || '')}</td>
+                      <td style="text-align:right">${hcOpenBtn(u.invId, 'Fix the unit or the stem count on this line')}</td>
+                      <td>${u.family ? `<a href="#" style="color:var(--link);font-size:0.68rem"
+                            onclick="ctSetByTheBunch('${hcArg(u.family)}', true);return false"
+                            title="Stop asking for a stem count on ${escHtml(u.family)}">sold by the bunch</a>` : ''}</td>
+                  </tr>`).join('')}
+              </tbody>
+            </table>
+          </div>
+          <div style="font-size:0.7rem;color:var(--mist);margin-top:4px">
+            If the quantity here is really a stem count, the unit on that line is wrong &mdash;
+            fix it on the invoice and these fold into the stem totals. If nobody counts
+            stems of it at all, say so once and the whole family stops asking.
+          </div>
+        </details>` : ''}
+      ${q && q.otherCost > 0.005 ? `<div style="font-size:0.7rem;color:var(--mist);margin-top:4px">
+        Plus ${fmt(q.otherCost)} of plants, containers and supplies, which are not stems
+        and are not counted above.</div>` : ''}
     </div>`;
-}
-
-function hcQtyHtml(year, month) {
-  const q = hcQtyByType(year, month);
-  if (!q || !q.rows.length) return '';
-  const num = n => n.toLocaleString('en-US');
-  const cell = (stems, bunches) => stems
-    ? num(stems) + (bunches ? ` <span style="color:var(--mist)">+ ${num(bunches)} bu</span>` : '')
-    : (bunches ? `<span style="color:var(--mist)">${num(bunches)} bu</span>` : '—');
-
-  const row = (label, r, indent, isHtml) => `
-    <tr${indent ? ' style="color:var(--mist)"' : ''}>
-      <td style="padding-left:${indent ? 18 : 0}px">${isHtml ? label : escHtml(label)}</td>
-      <td style="text-align:right">${cell(r.stems, r.bunches)}</td>
-      <td style="text-align:right">${fmt(r.cost)}</td>
-      <td style="text-align:right">${r.stems ? '$' + (r.stemCost / r.stems).toFixed(2) : '—'}${
-        r.stems && r.bunches ? '<span style="color:var(--mist)">*</span>' : ''}</td>
-    </tr>`;
-
-  // A variety no invoice ever names a colour for is asked about rather than
-  // filed under the nearest guess. Answering once teaches it for good.
-  const colorLabel = c => {
-    if (!c.names || !c.names.length) return escHtml(c.color);
-    const links = c.names.slice(0, 6).map(n => {
-      return `<a href="#" onclick="ctSetRoseColor('${hcArg(n)}');return false"
-                 style="color:var(--link)" title="Tell BloomBooks what colour this is">
-                ${escHtml(n)}</a>`;
-    }).join(', ');
-    return escHtml(c.color) + ' — ' + links;
-  };
-
-  return `
-    <strong style="font-size:0.75rem;display:block;margin-top:14px">
-      How many flowers, by type</strong>
-    <div style="max-height:340px;overflow:auto;margin-top:4px">
-      <table style="width:100%;font-size:0.74rem">
-        <thead><tr style="color:var(--mist)">
-          <th style="text-align:left">Type</th><th style="text-align:right">Stems</th>
-          <th style="text-align:right">Cost</th><th style="text-align:right">Per stem</th>
-        </tr></thead>
-        <tbody>
-          ${q.rows.map(r => row(r.type, r, false) +
-              r.colors.map(c => row(colorLabel(c), c, true, true)).join('')).join('')}
-          <tr style="font-weight:600;border-top:1px solid var(--border)">
-            <td>Total</td><td style="text-align:right">${cell(q.stems, q.bunches)}</td>
-            <td style="text-align:right">${fmt(q.cost)}</td>
-            <td style="text-align:right">${q.stems ? '$' + (q.stemCost / q.stems).toFixed(2) : '—'}</td></tr>
-        </tbody>
-      </table>
-    </div>
-    ${q.bunches ? `
-      <div style="font-size:0.7rem;color:var(--mist);margin-top:6px">
-        * Cost per stem covers only the lines whose stem count is known.
-        ${num(q.unresolved.reduce((n, u) => n + u.bunches, 0))} units below have none on file,
-        so they carry cost but no stems and are left out of that figure rather than skewing it.${
-          q.byBunch ? ` A further ${num(q.byBunch)} bunches are families you count by the
-          bunch, which are settled rather than missing.` : ''}
-      </div>
-      <details style="margin-top:6px">
-        <summary style="font-size:0.72rem;color:var(--link);cursor:pointer">
-          Show the ${q.unresolved.length} line${q.unresolved.length === 1 ? '' : 's'}
-          with no stem count</summary>
-        <div style="max-height:220px;overflow:auto;margin-top:4px">
-          <table style="width:100%;font-size:0.72rem">
-            <thead><tr style="color:var(--mist)">
-              <th style="text-align:left">Item</th><th style="text-align:right">Qty</th>
-              <th style="text-align:left">Unit</th><th style="text-align:right">Counted as</th>
-              <th style="text-align:right">Cost</th><th style="text-align:left">Date</th>
-              <th></th><th></th>
-            </tr></thead>
-            <tbody>
-              ${q.unresolved.map(u => `
-                <tr><td>${escHtml(String(u.name).slice(0, 40))}</td>
-                    <td style="text-align:right">${u.qty}</td>
-                    <td>${escHtml(u.uom || '')}${u.per ? ' ×' + u.per : ''}</td>
-                    <td style="text-align:right">${num(u.bunches)} bu</td>
-                    <td style="text-align:right">${fmt(u.cost)}</td>
-                    <td>${escHtml(u.date || '')}</td>
-                    <td style="text-align:right">${hcOpenBtn(u.invId, 'Fix the unit or the stem count on this line')}</td>
-                    <td>${u.family ? `<a href="#" style="color:var(--link);font-size:0.68rem"
-                          onclick="ctSetByTheBunch('${hcArg(u.family)}', true);return false"
-                          title="Stop asking for a stem count on ${escHtml(u.family)}">sold by the bunch</a>` : ''}</td>
-                </tr>`).join('')}
-            </tbody>
-          </table>
-        </div>
-        <div style="font-size:0.7rem;color:var(--mist);margin-top:4px">
-          If the quantity here is really a stem count, the unit on that line is wrong —
-          fix it on the invoice and these fold into the stem totals. If nobody counts
-          stems of it at all, say so once and the whole family stops asking.
-        </div>
-      </details>` : ''}
-    ${q.otherCost > 0.005 ? `<div style="font-size:0.7rem;color:var(--mist);margin-top:4px">
-      Plus ${fmt(q.otherCost)} of plants, containers and supplies, which are not stems
-      and are not counted above.</div>` : ''}`;
 }
 
 function hcToggle(key) { hcOpen = (hcOpen === key ? null : key); renderHolidayPanel(); }
@@ -877,60 +878,71 @@ function hcCostHtml() {
                       </table>
                     </div>` : ''}
                   </div>
-                  ${r.inv && r.inv.list.length ? `
-                    <strong style="font-size:0.75rem;display:block;margin-top:12px">
-                      Which holiday each invoice counts toward</strong>
-                    <div style="font-size:0.7rem;color:var(--mist);margin-bottom:4px">
-                      Dates cannot tell Christmas stock from Thanksgiving stock when both are
-                      bought in the same week. Pin an invoice and it counts there whatever its date.</div>
-                    <table style="width:100%;font-size:0.74rem">
-                      ${r.inv.list.map(iv => `
-                        <tr>
-                          <td style="white-space:nowrap">${escHtml(iv.date)}</td>
-                          <td>${escHtml(String(iv.supplier).slice(0, 28))}</td>
-                          <td style="text-align:right">${fmt(iv.total)}</td>
-                          <td style="text-align:right">
-                            <select onchange="ctSetInvoiceHoliday('${ctJsArg(iv.id)}', this.value)"
-                                    style="font-size:0.7rem;max-width:170px">
-                              <option value=""${iv.forced ? '' : ' selected'}>by date (${escHtml(r.h.label.replace(/[^A-Za-z' ]/g, '').trim())})</option>
-                              ${HOLIDAYS.filter(x => x.month !== -1).map(x => {
-                                const k = `${r.yr}-${x.month}`;
-                                const lbl = x.label.replace(/[^A-Za-z' ]/g, '').trim();
-                                return `<option value="${k}"${iv.forced === k ? ' selected' : ''}>${escHtml(lbl)} ${r.yr}</option>`;
-                              }).join('')}
-                              <option value="none"${iv.forced === 'none' ? ' selected' : ''}>no holiday</option>
-                            </select>
-                          </td>
-                        </tr>`).join('')}
-                    </table>` : ''}
-                  ${hcQtyHtml(r.yr, r.h.month)}
-                  ${hcCompareHtml(r.h.month)}
+                  ${hcBoughtHtml(r.yr, r.h.month)}
+
                   ${r.inv && r.inv.items.length ? `
-                    <strong style="font-size:0.75rem;display:block;margin-top:12px">
-                      What was bought — ${r.inv.items.length} lines</strong>
-                    <div style="max-height:280px;overflow:auto;margin-top:4px">
-                      <table style="width:100%;font-size:0.74rem">
-                        <thead><tr style="color:var(--mist)">
-                          <th style="text-align:left">Item</th><th style="text-align:right">Qty</th>
-                          <th style="text-align:right">Unit</th><th style="text-align:right">Total</th>
-                          <th style="text-align:left">Supplier</th><th style="text-align:left">Date</th>
-                          <th></th>
-                        </tr></thead>
-                        <tbody>
-                          ${r.inv.items.map(it => `
-                            <tr><td>${escHtml(String(it.name).slice(0, 38))}</td>
-                                <td style="text-align:right">${it.qty} ${escHtml(it.uom || '')}</td>
-                                <td style="text-align:right">${fmt(it.unit || 0)}</td>
-                                <td style="text-align:right">${fmt(it.total)}</td>
-                                <td>${escHtml(String(it.supplier || '').slice(0, 20))}</td>
-                                <td>${escHtml(it.date)}</td>
-                                <td style="text-align:right">${hcOpenBtn(it.invId)}</td></tr>`).join('')}
-                        </tbody>
-                      </table>
-                    </div>`
+                    <details style="margin-top:12px">
+                      <summary style="font-size:0.75rem;color:var(--link);cursor:pointer;font-weight:600">
+                        Every line, as invoiced &mdash; ${r.inv.items.length} of them</summary>
+                      <div style="font-size:0.7rem;color:var(--mist);margin:4px 0">
+                        The table above is this list added up. Open it when a figure there
+                        looks wrong and you want the line behind it.</div>
+                      <div style="max-height:280px;overflow:auto;margin-top:4px">
+                        <table style="width:100%;font-size:0.74rem">
+                          <thead><tr style="color:var(--mist)">
+                            <th style="text-align:left">Item</th><th style="text-align:right">Qty</th>
+                            <th style="text-align:right">Unit</th><th style="text-align:right">Total</th>
+                            <th style="text-align:left">Supplier</th><th style="text-align:left">Date</th>
+                            <th></th>
+                          </tr></thead>
+                          <tbody>
+                            ${r.inv.items.map(it => `
+                              <tr><td>${escHtml(String(it.name).slice(0, 38))}</td>
+                                  <td style="text-align:right">${it.qty} ${escHtml(it.uom || '')}</td>
+                                  <td style="text-align:right">${fmt(it.unit || 0)}</td>
+                                  <td style="text-align:right">${fmt(it.total)}</td>
+                                  <td>${escHtml(String(it.supplier || '').slice(0, 20))}</td>
+                                  <td>${escHtml(it.date)}</td>
+                                  <td style="text-align:right">${hcOpenBtn(it.invId)}</td></tr>`).join('')}
+                          </tbody>
+                        </table>
+                      </div>
+                    </details>`
                   : `<div style="font-size:0.75rem;color:var(--mist);margin-top:10px">
-                       No invoices captured in this window, so there is no line-item detail —
+                       No invoices captured in this window, so there is no line-item detail &mdash;
                        only what left the bank.</div>`}
+
+                  ${r.inv && r.inv.list.length ? `
+                    <details style="margin-top:8px">
+                      <summary style="font-size:0.75rem;color:var(--link);cursor:pointer">
+                        Which holiday each invoice counts toward &mdash;
+                        ${r.inv.list.length} invoice${r.inv.list.length === 1 ? '' : 's'}</summary>
+                      <div style="font-size:0.7rem;color:var(--mist);margin:4px 0">
+                        Dates cannot tell Christmas stock from Thanksgiving stock when both are
+                        bought in the same week. Pin an invoice and it counts there whatever its
+                        date. Nothing here needs touching unless a figure above looks misfiled.</div>
+                      <table style="width:100%;font-size:0.74rem">
+                        ${r.inv.list.map(iv => `
+                          <tr>
+                            <td style="white-space:nowrap">${escHtml(iv.date)}</td>
+                            <td>${escHtml(String(iv.supplier).slice(0, 28))}</td>
+                            <td style="text-align:right">${fmt(iv.total)}</td>
+                            <td style="text-align:right;width:28px">${hcOpenBtn(iv.id, 'Open this invoice')}</td>
+                            <td style="text-align:right">
+                              <select onchange="ctSetInvoiceHoliday('${ctJsArg(iv.id)}', this.value)"
+                                      style="font-size:0.7rem;max-width:170px">
+                                <option value=""${iv.forced ? '' : ' selected'}>by date (${escHtml(r.h.label.replace(/[^A-Za-z' ]/g, '').trim())})</option>
+                                ${HOLIDAYS.filter(x => x.month !== -1).map(x => {
+                                  const k = `${r.yr}-${x.month}`;
+                                  const lbl = x.label.replace(/[^A-Za-z' ]/g, '').trim();
+                                  return `<option value="${k}"${iv.forced === k ? ' selected' : ''}>${escHtml(lbl)} ${r.yr}</option>`;
+                                }).join('')}
+                                <option value="none"${iv.forced === 'none' ? ' selected' : ''}>no holiday</option>
+                              </select>
+                            </td>
+                          </tr>`).join('')}
+                      </table>
+                    </details>` : ''}
                 </td></tr>` : ''}`;
             }).join('')}
           </tbody>
