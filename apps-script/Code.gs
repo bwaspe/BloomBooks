@@ -78,7 +78,16 @@
 // settings cell leaves the scanner reading rather than silently reading
 // nothing. Worth keeping roughly in step with the panel for that reason.
 const VENDORS = [
+  // TWO CHANNELS, one supplier, one payee. The TRUCK pulls up with
+  // a refrigerated load, stock is picked off it, and the invoice follows as a
+  // PDF. The WEB STORE replaced the salesman's preordering in December 2026 and
+  // sends one confirmation per order with the line items in the BODY -- no
+  // attachment, so mode 'body'. Different goods each time, and the preorders no
+  // longer produce paper to scan, so both are read and neither duplicates the
+  // other. Two rows may share a name: LAST_RUN is keyed on the source, not the
+  // name. Contrast Perri below, where the acknowledgment IS skipped.
   { name: 'Juliet Wholesale',      email: 'julietwholesalenj@gmail.com', mode: 'pdf'  },
+  { name: 'Juliet Wholesale',      email: 'jwf@julietsflower.com',       mode: 'body' },
 
   // Perri stays here even though their invoices are scanned now. Removing the
   // vendor would remove the delivery markers, and those are the safety net:
