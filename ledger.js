@@ -109,6 +109,7 @@ function switchPanel(panelId) {
       if (panelId === 'yearly')       renderYearlyPanel();
       if (panelId === 'tax')          renderTaxPanel();
       if (panelId === 'holidays')     renderHolidayPanel();
+      if (panelId === 'salesmix' && typeof renderSalesMixPanel === 'function') renderSalesMixPanel();
       if (panelId === 'import')       renderImportPanel();
       if (panelId === 'trainer')      renderTrainerPanel();
       if (panelId === 'audit' && typeof renderAuditPanel === 'function') renderAuditPanel();

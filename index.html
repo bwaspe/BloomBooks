@@ -102,6 +102,7 @@ box-shadow:0 4px 12px rgba(0,0,0,0.25);font-family:'Inter',sans-serif">← Back<
 <div class="sidebar-tab" data-panel="sales-tax" onclick="switchPanel('sales-tax')">🧮 Sales Tax</div>
 <div class="sidebar-tab" data-panel="tax" onclick="switchPanel('tax')">🧾 Tax Summary</div>
 <div class="sidebar-tab" data-panel="holidays" onclick="switchPanel('holidays')">🌹 Holiday Revenue</div>
+<div class="sidebar-tab" data-panel="salesmix" onclick="switchPanel('salesmix')">📊 Sales Mix</div>
 <div class="sidebar-tab" data-panel="import" onclick="switchPanel('import')">📥 Bulk Import</div>
 <div class="sidebar-tab" data-panel="trainer" onclick="switchPanel('trainer')">🧠 Logic Trainer</div>
 <div class="sidebar-tab" data-panel="audit" onclick="switchPanel('audit')">📜 Audit Trail</div>
@@ -181,6 +182,13 @@ box-shadow:0 4px 12px rgba(0,0,0,0.25);font-family:'Inter',sans-serif">← Back<
 <div class="page-title">🌹 Holiday Revenue</div>
 <div class="page-subtitle">Track how much revenue comes from key holidays</div>
 <div id="holiday-content"></div>
+</div>
+
+<!-- SALES MIX PANEL; see sales-mix.js -->
+<div id="panel-salesmix" class="panel">
+<div class="page-title">📊 Sales Mix</div>
+<div class="page-subtitle">What sold, by kind — OneStem reports a flat list of till shortcuts, so the groups are built here</div>
+<div id="salesmix-content"></div>
 </div>
 
 <!-- YEARLY SUMMARY PANEL -->
@@ -625,6 +633,7 @@ Same real vendor sometimes shows up under different printed names (e.g. "A. Perr
 <script src="xlsx.js?v=20261207a"></script>
 <script src="daily-sales.js?v=20261207a"></script>
 <script src="onestem.js?v=20261207a"></script>
+<script src="sales-mix.js?v=20261207a"></script>
 <script src="deposits.js?v=20261207a"></script>
 <script src="jurisdiction.js?v=20261207a"></script>
 <script src="import-trainer.js?v=20261207a"></script>
