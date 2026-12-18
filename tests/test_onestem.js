@@ -185,17 +185,138 @@ ok('the day is the full gross the card took', Math.round((xd.days['2026-11'][1][
    + xd.days['2026-11'][1]['os-card'].t + (xd.days['2026-11'][1]._tips || 0)) * 100) / 100, 164.97);
 ok('with only the products and delivery taxable', xd.days['2026-11'][1]['os-card'].x, 135);
 
-// FOUR MORE COLUMNS EXIST AND ARE UNTESTED, deliberately noted rather than
-// guessed at: FSN F2F Orders, Condolences Orders, Commission and Wire Payout
-// are all zero on every export seen so far, so nothing here proves whether
-// they sit inside Total sales. When one is first non-zero the identity check
-// will say so by name, which is the right way round -- a loud complaint rather
-// than a quiet misfiling.
-ok('the check knows about exactly the two columns proven to be inside Total sales',
+// THE FOUR COLUMNS THAT USED TO BE UNTESTED. The note here said they were all
+// zero on every export seen so far, that nothing proved whether they sat
+// inside Total sales, and that the identity check would say so by name when
+// one first went non-zero. That is exactly what happened: December 2026
+// brought the shop's first incoming wire orders and every one of them read as
+// 'parts 0 vs total'. Two of the four are now settled in each direction.
+//
+// 'FSN F2F orders' and 'Condolences orders' ARE inside Total sales. An
+// incoming wire -- one filled here for another shop -- carries its value
+// there and in no base column at all, so leaving them out of the check made a
+// standing false alarm on every export the shop would ever take. They stay
+// OUT of the taxable base, which is right: the sending florist collects the
+// tax in their own state, so there is no New York taxable receipt.
+//
+// 'Commission' and 'Wire payout' are NOT inside it, and must stay out. They
+// are the same money split two ways -- 75 = 15 + 60 on the row below -- so
+// counting either beside the value reports the sale twice over.
+//
+// Figures invented, since this repo is public; the shape is the real one.
+const FSN_NAMES = ['date', 'source', 'order', 'activity', 'total sales',
+                   'credit cards', 'fsn', 'products', 'delivery', 'sales tax', 'tips',
+                   'onestem payable', 'outgoing wire orders',
+                   'fsn f2f orders', 'condolences orders', 'commission', 'wire payout'];
+const FSN_ROW = ['2026-12-01', 'Flower Shop Network', '25400000', 'Order placed', 75,
+                 0, 75, 0, 0, 0, 0,
+                 0, 0,
+                 75, 0, 15, 60];
+const fsnRead = OS.osReadOrders(FSN_NAMES, [FSN_ROW], null);
+ok('an incoming wire order reads', fsnRead.orders.length, 1);
+ok('and passes the identity, which it could not before', OS.osCheckOrders(fsnRead.orders), []);
+ok('its value is not in the taxable base — the sending florist collects the tax',
+   fsnRead.orders[0].base, 0);
+ok('and it files to its own channel',
+   Object.keys(OS.osAllocate(fsnRead.orders[0]).parts), ['os-fsn']);
+
+ok('commission and wire payout are kept out of the check',
+   OS.OS_CHECK_COLS.filter(c => c === 'commission' || c === 'wire payout'), []);
+const withBoth = OS.OS_CHECK_COLS.concat(['commission', 'wire payout'])
+  .map(n => FSN_NAMES.indexOf(n)).filter(i => i >= 0)
+  .reduce((s, i) => s + OS.osMoney(FSN_ROW[i]), 0);
+ok('counting them would report 150 against a 75 sale', withBoth, 150);
+
+ok('the check knows about the four columns proven to be inside Total sales',
    OS.OS_CHECK_COLS, ['products', 'discounts', 'delivery', 'relay charges',
-                      'onestem payable', 'outgoing wire orders']);
+                      'onestem payable', 'outgoing wire orders',
+                      'fsn f2f orders', 'condolences orders']);
 ok('and the taxable base is still only the four', OS.OS_BASE_COLS,
    ['products', 'discounts', 'delivery', 'relay charges']);
+
+// ---------------------------------------------------------------------------
+// The screen's SECOND table
+// ---------------------------------------------------------------------------
+// Orders filled here for another shop are listed apart from the rest, and were
+// not read at all until December 2026 was found to have been imported short
+// every day that had one -- while every check on screen ticked, because the
+// FSN comparison
+// needs a figure on both sides and the table being summed had no FSN column.
+// So these tests are about a day AGREEING WITH ITS OWN STATED TOTAL, which is
+// the check that was missing, rather than only about parsing.
+const WIRE_HEAD = ['Source', 'Reference', 'Order', 'Customer / sender', 'Recipient',
+                   'Activity', 'Total sales', 'Commission', 'Payout', 'Date based on'];
+const wireInRow = (src, ref, ord, total, com, payout) =>
+  [src, ref, ord, 'A Sending Shop', 'A Recipient', 'Order placed', total, com, payout,
+   'Accepted by your shop'];
+
+// Shaped like the real screen: the day's own total up top, the two tables, the
+// breakdown underneath. Figures invented -- this repo is public.
+const wirePaste = (mainRows, wireRows) => [
+  'Sales for Dec 1, 2026', 'Total sales',
+  (mainRows.length + wireRows.length) + ' orders',
+  '$' + r2(mainRows.reduce((t, x) => t + OS.osMoney(x[11]), 0)
+         + wireRows.reduce((t, x) => t + OS.osMoney(x[6]), 0)).toFixed(2),
+  'Order details', mainRows.length + ' entries', '',
+].concat(HEAD, [].concat.apply([], mainRows),
+  ['1–' + mainRows.length + ' of ' + mainRows.length,
+   'FSN & Condolences orders', wireRows.length + ' entries', ''],
+  WIRE_HEAD, [].concat.apply([], wireRows),
+  ['Sales breakdown', 'FSN F2F Orders', '$75.00',
+   'Sales by payment method', 'Cash', '$0.00', 'FSN', '$75.00', 'Condolences', '$40.00']
+).join('\n');
+
+const wp = OS.osParsePaste(wirePaste(
+  [row('#1', 'A Customer', 'Order placed', '$100.00', '$8.38', '$108.38', '$108.38', '$0.00')],
+  [wireInRow('Flower Shop Network', '25400001', '#2', '$75.00', '$15.00', '$60.00'),
+   wireInRow('Condolences', '25400002', '#3', '$40.00', '$0.00', '$40.00')]));
+ok('the main table still reads on its own', wp.rows.length, 1);
+ok('and the second table is read too', wp.wireRows.length, 2);
+ok('with its own stated entry count, not the first one on the page', wp.wireEntries, 2);
+ok('the day states its total', wp.dayTotal, 223.38);
+
+const wmain = OS.osReadOrders(wp.names, wp.rows, wp.date);
+const wwire = OS.osReadOrders(wp.wireNames, wp.wireRows, wp.date);
+const wall = wmain.orders.concat(wwire.orders);
+ok('every row parses', wall.length, 3);
+ok('nothing unreadable', wmain.problems.concat(wwire.problems), []);
+ok('and every one passes the identity', OS.osCheckOrders(wall), []);
+ok('THE DAY NOW TIES TO ITS OWN STATED TOTAL',
+   r2(wall.reduce((t, o) => t + o.total, 0)), wp.dayTotal);
+ok('reading the main table alone leaves it 115 short — the old behaviour',
+   r2(wp.dayTotal - wmain.orders.reduce((t, o) => t + o.total, 0)), 115);
+
+const wd = OS.osBuildDays(wall);
+ok('an FSN order files to the FSN channel', wd.days['2026-11'][1]['os-fsn'].s, 75);
+ok('and a Condolences order to its own', wd.days['2026-11'][1]['os-cond'].s, 40);
+ok('neither adds to the taxable base — the sending florist collects the tax',
+   [wd.days['2026-11'][1]['os-fsn'].x, wd.days['2026-11'][1]['os-cond'].x], [0, 0]);
+ok('nothing is left unallocated', wd.unallocated, 0);
+ok('the commission is read for the ledger row', r2(wall.reduce((t, o) => t + o.commission, 0)), 15);
+
+// The 'never add a trailing block' rule is kept by CHECKING, not by trusting:
+// an order already counted in the main table is refused rather than doubled.
+const dup = OS.osParsePaste(wirePaste(
+  [row('#1', 'A Customer', 'Order placed', '$100.00', '$8.38', '$108.38', '$108.38', '$0.00')],
+  [wireInRow('Flower Shop Network', '25400001', '#1', '$75.00', '$15.00', '$60.00')]));
+ok('an order listed in both tables is not counted twice', dup.wireRows.length, 0);
+ok('and it says which one', dup.wireProblems.map(p => p.order), ['#1']);
+
+// An unknown source STOPS the table rather than filing it as a guess. The two
+// mean different things by Total sales -- FSN states the full sale, Condolences
+// only what it pays the shop -- so a wrong guess is invisible in every total.
+const odd = OS.osParsePaste(wirePaste(
+  [row('#1', 'A Customer', 'Order placed', '$100.00', '$8.38', '$108.38', '$108.38', '$0.00')],
+  [wireInRow('Some Other Network', '25400001', '#2', '$75.00', '$15.00', '$60.00')]));
+ok('an unrecognised source is not read', odd.wireRows.length, 0);
+okTrue('and the day then fails its own total, which is how anyone finds out',
+       r2(odd.wireRows.reduce((t, x) => t + OS.osMoney(x[6]), 0)) !== odd.dayTotal);
+
+ok('exactly two sources are known, so a third is a deliberate change',
+   Object.keys(OS.OS_WIRE_SOURCE), ['flower shop network', 'condolences']);
+
+// A day with no second table at all must read exactly as it always did.
+ok('a plain day still parses with no wire table', good.wireRows, null);
 
 // The screen DROPS a payment column it has no activity for, so a narrower
 // table is normal and must still read.

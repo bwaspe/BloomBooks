@@ -52,30 +52,65 @@ const OS_LABEL = {
   'os-cash': 'Cash (OneStem)', 'os-fsn': 'FSN', 'os-cond': 'Condolences',
 };
 
+// A WIRE ORDER FILLED HERE FOR ANOTHER SHOP sits in its own table on the
+// screen, under its own headings, and is matched by SOURCE because that is the
+// only cell saying which network it came over. An unrecognised source is
+// refused by name rather than guessed at: the two differ in what Total sales
+// even means -- FSN counts the full sale with the sending florist's commission
+// beside it, Condolences counts only what it pays the shop -- so filing one as
+// the other would be wrong in a way no total would reveal.
+const OS_WIRE_SOURCE = {
+  'flower shop network': { pay: 'fsn',         value: 'fsn f2f orders' },
+  'condolences':         { pay: 'condolences', value: 'condolences orders' },
+};
+
+// The ledger row for the commission the sending florist keeps. Deterministic
+// in the month key, so re-importing REPLACES it rather than stacking a second
+// one -- the same ownership the day book's channels have, and the reason this
+// needs no duplicate prompt. Nothing else may use this prefix.
+const OS_COMMISSION_ID = 'os-com-';
+
 // Products + Discounts + Delivery + Relay charges. Discounts arrive ALREADY
 // NEGATIVE, as they do in the FloraNext export, so they are added. Delivery
 // and relay are taxable; tips never are.
 const OS_BASE_COLS = ['products', 'discounts', 'delivery', 'relay charges'];
 
-// TWO MORE COLUMNS ARE INSIDE TOTAL SALES, AND NEITHER BELONGS IN THE BASE.
+// FOUR MORE COLUMNS ARE INSIDE TOTAL SALES, AND NONE BELONGS IN THE BASE.
 //
 // 'OneStem payable' is the service charge a web customer pays at checkout plus
 // the sales tax on it -- and the tax is NOT in the Sales tax column, so adding
 // the payable to the taxable base would file tax on a figure that is already
-// tax-inclusive. 'Outgoing wire orders' is what another florist is paid to
-// fill an order taken here; it is money out, and it is the one column OneStem
-// records against a 0% tax rate.
+// tax-inclusive.
 //
-// They still have to be in the IDENTITY CHECK, because Total sales contains
-// them. Leaving them out reported '4 orders do not add up' on a perfectly good
-// December day: two web orders short by their service charge, which is the
-// charge times the delivery jurisdiction's tax rate (7.99 x 1.08375 = 8.66),
-// and two wire orders reading as the negative of their own value. The day
-// book itself was right throughout: osAllocate works off the payment columns,
-// not off these. So the check gets its own component list and OS_BASE_COLS is
-// left alone -- which is the distinction, and the reason for two constants
-// rather than one.
-const OS_CHECK_COLS = OS_BASE_COLS.concat(['onestem payable', 'outgoing wire orders']);
+// 'FSN F2F orders' and 'Condolences orders' hold the value of an INCOMING wire
+// order, one filled here for another shop. It sits in Total sales and in none
+// of the base columns, which is right: the sending florist collects the tax in
+// their own state, so there is no New York taxable receipt to report.
+//
+// 'Outgoing wire orders' is the retail value of an order sent AWAY, backed out
+// of sales on a paired 'Outgoing wire sent' row -- products and delivery go
+// negative, this column goes positive, and the row totals zero. It equalled
+// product + delivery to the penny on EVERY December wire-out without
+// exception, which makes it an identity rather than a measurement, so IT IS
+// NOT WHAT THE FILLING FLORIST IS PAID. The shop keeps
+// its own commission on a wire-out and this column does not show it. Do not
+// use it as the cost of a wire-out: FSN's bank debit is the only figure for
+// that, and it is already an expense in the ledger.
+//
+// They all still have to be in the IDENTITY CHECK, because Total sales
+// contains them. Leaving the first two out reported '4 orders do not add up'
+// on a perfectly good December day: two web orders short by their service
+// charge, which is the charge times the delivery jurisdiction's tax rate
+// (7.99 x 1.08375 = 8.66), and two wire orders reading as the negative of
+// their own value. The incoming ones failed the same way: every December
+// wire-in read as 'parts 0 vs total', which is a standing false alarm on every
+// export the shop will ever take, and a warning that is always wrong is how a
+// real one gets clicked past. Adding the two columns takes that to none. The day book itself was right throughout: osAllocate
+// works off the payment columns, not off these. So the check gets its own
+// component list and OS_BASE_COLS is left alone -- which is the distinction,
+// and the reason for two constants rather than one.
+const OS_CHECK_COLS = OS_BASE_COLS.concat(
+  ['onestem payable', 'outgoing wire orders', 'fsn f2f orders', 'condolences orders']);
 
 const osIds = () => new Set(Object.values(OS_PAY_CHANNEL));
 
@@ -191,6 +226,11 @@ function osReadOrders(names, rows, fallbackDate) {
   const iTotal2 = at('total sales#2');
   const iTax = at('sales tax');
   const iTips = at('tips');
+  // Read but never checked as money: on the spreadsheet this cell is EMPTY on
+  // every ordinary order in the December export, and an empty cell
+  // fails osLooksMoney -- so putting it in the money check would refuse the
+  // whole file. It is also deliberately NOT in OS_CHECK_COLS: see there.
+  const iCom = at('commission');
   const payCols = Object.keys(OS_PAY_CHANNEL)
     .map(n => ({ col: at(n), id: OS_PAY_CHANNEL[n], name: n }))
     .filter(p => p.col >= 0);
@@ -232,6 +272,7 @@ function osReadOrders(names, rows, fallbackDate) {
       order: String(r[iOrder] == null ? '' : r[iOrder]).trim(),
       activity: iAct >= 0 ? String(r[iAct] || '').trim() : '',
       total, tax, tips, base, taxed, pays,
+      commission: iCom >= 0 ? osMoney(r[iCom]) : 0,
       total2: iTotal2 >= 0 ? osMoney(r[iTotal2]) : null,
       comp: Math.round((checkBase + tax + tips) * 100) / 100,
       paySum: Math.round(payCols.reduce((s, p) => s + osMoney(r[p.col]), 0) * 100) / 100,
@@ -297,6 +338,66 @@ function osBuildDays(orders) {
 // of the lot. The stride is the number of header lines, which is why a money
 // check on every money cell matters: a blank customer name would shift every
 // column after it and quietly file a card sale as a house account.
+// THE SCREEN HAS A SECOND TABLE and the day is wrong without it. Orders filled
+// here for another shop are listed apart from the rest, under their own
+// headings, and read nothing like an order row: no payment column, no tax, no
+// products -- a sender, a recipient, the sale, the commission and the payout.
+// Before this they were simply not read, so a day with wire orders in it went
+// into the book short by their whole value while every check on screen still
+// ticked, because the
+// FSN comparison needs a figure on BOTH sides and the table it was summing had
+// no FSN column at all. December was imported this way all month.
+//
+// This does NOT break the 'never add a trailing block' rule at the top of the
+// file. That rule is about House account payments and Money returned, which
+// are second VIEWS of money already inside the order rows. These orders appear
+// nowhere else on the screen -- which is checkable, and is checked: an order
+// number already read from the main table is refused rather than counted
+// twice.
+//
+// Each row is given the two columns the SPREADSHEET gives it -- the payment
+// method and the value -- so both inputs produce one shape and the identity
+// check, the allocation and the channel labels all work unchanged. The
+// duplication is faithful rather than invented: in the export, Total sales,
+// the FSN payment column and FSN F2F Orders carry the same figure on these
+// rows.
+function osWireTable(lines, from, seen) {
+  let h = -1;
+  for (let i = from; i < lines.length - 2; i++)
+    if (lines[i] === 'Source' && lines[i + 1] === 'Reference' && lines[i + 2] === 'Order') { h = i; break; }
+  if (h < 0) return null;
+
+  const cols = [];
+  let i = h;
+  while (i < lines.length && !OS_WIRE_SOURCE[String(lines[i]).trim().toLowerCase()]) {
+    if (lines[i]) cols.push(lines[i]);
+    i++;
+    if (i - h > 30) return null;        // headings with no data row under them
+  }
+  const extra = ['fsn', 'condolences', 'fsn f2f orders', 'condolences orders'];
+  const names = osNameColumns(cols).concat(extra);
+  const iTotal = names.indexOf('total sales'), iOrder = names.indexOf('order');
+  if (iTotal < 0 || iOrder < 0) return null;
+
+  const rows = [], problems = [];
+  while (i < lines.length) {
+    const src = OS_WIRE_SOURCE[String(lines[i]).trim().toLowerCase()];
+    if (!src) break;
+    const cells = lines.slice(i, i + cols.length);
+    if (cells.length < cols.length) break;
+    i += cols.length;
+
+    const order = String(cells[iOrder] == null ? '' : cells[iOrder]).trim();
+    if (seen && seen.has(order)) {
+      problems.push({ order, why: 'already counted in the main table — not added twice' });
+      continue;
+    }
+    const pad = extra.map(n => (n === src.pay || n === src.value) ? cells[iTotal] : '0');
+    rows.push(cells.concat(pad));
+  }
+  return { names, rows, problems, end: i };
+}
+
 function osParsePaste(text) {
   const lines = String(text).split(/\r?\n/).map(s => s.trim());
 
@@ -315,7 +416,8 @@ function osParsePaste(text) {
   let h = -1;
   for (let i = 0; i < lines.length - 2; i++)
     if (lines[i] === 'Order' && lines[i + 1] === 'Customer' && lines[i + 2] === 'Activity') { h = i; break; }
-  if (h < 0) return { date, ranged, names: [], rows: [], stated: {}, entries: null, placed: null, dayTotal: null };
+  if (h < 0) return { date, ranged, names: [], rows: [], stated: {}, entries: null, placed: null,
+                     dayTotal: null, wireNames: null, wireRows: null, wireProblems: [], wireEntries: null };
 
   const cols = [];
   let i = h;
@@ -330,8 +432,19 @@ function osParsePaste(text) {
     i += cols.length;
   }
 
+  const wire = osWireTable(lines, i, new Set(rows.map(r => String(r[0]).trim())));
+  // Its own entry count, which is stated between the two tables -- the first
+  // "N entries" on the page belongs to the main one.
+  let wireEntries = null;
+  if (wire) for (let k = i; k < lines.length; k++) {
+    if (lines[k] === 'Source') break;
+    const m = lines[k].match(/^(\d+) entries$/);
+    if (m) wireEntries = +m[1];
+  }
+  if (wire) i = wire.end;
+
   // Everything the screen says about itself, to check the read against. Only
-  // the lines AFTER the table: "Products" is a column heading as well as a
+  // the lines AFTER the tables: "Products" is a column heading as well as a
   // summary label, and reading from the top would take the heading.
   const num = l => { const n = parseFloat(String(l).replace(/[$,\s]/g, '')); return Number.isFinite(n) ? n : null; };
   const isMoney = l => /^-?\$[\d,]+\.\d{2}$/.test(String(l).trim());
@@ -346,6 +459,10 @@ function osParsePaste(text) {
   const placedIx = lines.findIndex(l => /^\d+ orders?$/.test(l));
   return {
     date, ranged, names, rows, stated,
+    wireNames: wire ? wire.names : null,
+    wireRows: wire ? wire.rows : null,
+    wireProblems: wire ? wire.problems : [],
+    wireEntries,
     entries: find(/^\d+ entries$/),
     // Orders PLACED that day. Fewer than the entry count: a refund or a
     // cancellation is an entry too, and #80480 was cancelled from an earlier day.
@@ -458,7 +575,9 @@ function osLoadPaste() {
       return;
     }
     osBuild(p.names, p.rows, p.date, p.stated,
-            { mode: 'paste', entries: p.entries, placed: p.placed, dayTotal: p.dayTotal });
+            { mode: 'paste', entries: p.entries, placed: p.placed, dayTotal: p.dayTotal,
+              wireEntries: p.wireEntries,
+              wire: { names: p.wireNames, rows: p.wireRows, problems: p.wireProblems } });
   } catch (err) {
     notify('Could not read that paste: ' + (err && err.message || err), true);
   }
@@ -466,8 +585,39 @@ function osLoadPaste() {
 
 function osBuild(names, rows, fallbackDate, stated, meta) {
   const read = osReadOrders(names, rows, fallbackDate);
-  const built = osBuildDays(read.orders);
+
+  // The screen's second table, read in its own shape and then treated as
+  // ordinary orders. The spreadsheet needs none of this: there, these rows are
+  // already in the Details sheet with everything else.
+  const w = (meta && meta.wire) || {};
+  const wire = (w.rows && w.rows.length) ? osReadOrders(w.names, w.rows, fallbackDate) : null;
+  const orders = wire ? read.orders.concat(wire.orders) : read.orders;
+  const problems = read.problems
+    .concat(wire ? wire.problems : [])
+    .concat(w.problems || []);
+
+  const built = osBuildDays(orders);
   const sums = osColumnSums(names, rows);
+  // Merged so the FSN and Condolences comparisons have a figure on OUR side
+  // too. Without this they are dropped from the check entirely, which is how a
+  // missing $235 showed as a clean import.
+  if (wire) {
+    const wsums = osColumnSums(w.names, w.rows);
+    Object.keys(wsums).forEach(k => {
+      sums[k] = Math.round(((sums[k] || 0) + wsums[k]) * 100) / 100;
+    });
+  }
+
+  // The sending florist's cut, by month, for the ledger row osApplyImport
+  // writes. Per month because that is how the other netted-out costs are
+  // entered and because one spreadsheet can span several.
+  const commission = {};
+  orders.forEach(o => {
+    if (!o.commission) return;
+    const key = `${o.dt.y}-${o.dt.m}`;
+    commission[key] = Math.round(((commission[key] || 0) + o.commission) * 100) / 100;
+  });
+  const readTotal = Math.round(orders.reduce((s, o) => s + o.total, 0) * 100) / 100;
 
   // Our sums against the report's own, column by column.
   const CHECKS = [
@@ -504,15 +654,16 @@ function osBuild(names, rows, fallbackDate, stated, meta) {
   });
 
   let minD = null, maxD = null;
-  read.orders.forEach(o => {
+  orders.forEach(o => {
     if (!minD || o.iso < minD) minD = o.iso;
     if (!maxD || o.iso > maxD) maxD = o.iso;
   });
 
   osImport = Object.assign({
     days: built.days, totals, changes, checks, sums,
-    counted: read.orders.length, problems: read.problems,
-    identity: osCheckOrders(read.orders),
+    counted: orders.length, wireCounted: wire ? wire.orders.length : null,
+    commission, readTotal, problems,
+    identity: osCheckOrders(orders),
     splits: built.splits, unallocated: built.unallocated,
     payCols: read.payCols, minD, maxD,
   }, meta || {});
@@ -553,6 +704,45 @@ function osApplyImport() {
     else dsChannels().push({ id, label: OS_LABEL[id] || id, active: true });
   });
 
+  // THE COMMISSION THE SENDING FLORIST KEEPS never reaches the bank -- FSN
+  // deducts it before paying out -- so no statement row exists for it and
+  // nothing would ever categorise it. Revenue is counted GROSS from the day
+  // book, so leaving it out does not make the books neutral: it makes the
+  // month read better than it was, by exactly that figure. Same reasoning as
+  // the processors' cut in config.js, with the one difference that matters --
+  // that figure lives only in Stripe's dashboard and has to be typed, while
+  // this one is in the file just read, so asking anyone to type it would be
+  // asking them to copy out a number the app is holding.
+  //
+  // REPLACED, never added to, which is what lets it travel on the same press
+  // as the sales. The id is the month, so re-importing overwrites its own row
+  // rather than booking the commission twice; owned rows are cleared for every
+  // month the import touches, so a correction that removes the last wire order
+  // removes the charge with it. A hand-entered FSN row carries no such id and
+  // is never touched.
+  if (!appData.transactions) appData.transactions = {};
+  let comTotal = 0;
+  Object.keys(osImport.days).forEach(key => {
+    const list = appData.transactions[key];
+    if (!list) return;
+    for (let i = list.length - 1; i >= 0; i--)
+      if (String(list[i].id || '').indexOf(OS_COMMISSION_ID) === 0) list.splice(i, 1);
+  });
+  Object.keys(osImport.commission).forEach(key => {
+    const amount = Math.round(osImport.commission[key] * 100) / 100;
+    if (Math.abs(amount) < 0.005) return;
+    if (!appData.transactions[key]) appData.transactions[key] = [];
+    const [y, m] = key.split('-').map(Number);
+    appData.transactions[key].push({
+      id: OS_COMMISSION_ID + key, date: dsMonthEnd(y, m),
+      desc: 'FSN wire commissions', category: 'FSN', vendor: 'FSN',
+      amount: amount, type: 'out',
+    });
+    comTotal += amount;
+  });
+  if (comTotal && typeof auditLabel === 'function')
+    auditLabel('FSN wire commissions from the OneStem sales report');
+
   // Recorded per month, not per import: one spreadsheet can span several, and
   // the question the next morning is about a month, not about a file.
   Object.keys(osImport.days).forEach(key => {
@@ -564,7 +754,9 @@ function osApplyImport() {
   osImport = null;
   saveData();
   renderDailySalesPanel();
-  notify(`Imported ${days} day${days === 1 ? '' : 's'} from OneStem`);
+  notify(`Imported ${days} day${days === 1 ? '' : 's'} from OneStem`
+       + (comTotal ? ` — and entered ${fmt(comTotal)} of wire commissions` : ''));
+  if (typeof renderLedger === 'function') renderLedger();
 }
 
 function osDismissImport() { osImport = null; renderDailySalesPanel(); }
@@ -602,14 +794,28 @@ function osImportHtml() {
   }
 
   const { totals, counted, minD, maxD, changes, checks, problems, identity,
-          splits, unallocated, mode, entries, placed, dayTotal } = osImport;
+          splits, unallocated, mode, entries, placed, dayTotal,
+          commission, readTotal, wireCounted, wireEntries } = osImport;
   const dayCount = Object.values(osImport.days).reduce((s, m) => s + Object.keys(m).length, 0);
   const grand = Object.keys(totals).filter(k => k !== '_tips').reduce((s, k) => s + totals[k], 0);
   const chanLabel = id => (dsChannels().find(c => c.id === id) || {}).label || OS_LABEL[id] || id;
 
-  const checkOff = checks.filter(c => Math.abs(c.ours - c.theirs) > 0.02);
   const countRows = [];
-  if (mode === 'paste' && entries != null) countRows.push({ label: 'Entries', ours: counted, theirs: entries, n: true });
+  // Each table against its own stated count, and the day against its own
+  // stated total. That last one is the check that was missing: the figure was
+  // parsed all along and only ever printed as a footnote, so a paste that came
+  // up short -- a scroll region, a half-made selection, or the whole wire
+  // table going unread -- looked identical to a quiet day.
+  if (mode === 'paste' && entries != null)
+    countRows.push({ label: 'Entries', ours: counted - (wireCounted || 0), theirs: entries, n: true });
+  if (mode === 'paste' && wireEntries != null)
+    countRows.push({ label: 'Wire orders', ours: wireCounted || 0, theirs: wireEntries, n: true });
+  if (mode === 'paste' && dayTotal != null)
+    countRows.push({ label: "The day's total", ours: readTotal, theirs: dayTotal });
+  // Over the count rows AS WELL, or the heading reads "agrees, column by
+  // column" above a row that plainly does not -- which is how a day short of
+  // its own stated total could still look like a clean import.
+  const checkOff = countRows.concat(checks).filter(c => Math.abs(c.ours - c.theirs) > 0.02);
   const checkHtml = !(checks.length || countRows.length) ? '' : `
     <div style="margin-top:12px;padding:10px;border-radius:6px;
                 background:${checkOff.length ? '#fff3cd' : 'var(--paper)'};
@@ -628,10 +834,10 @@ function osImportHtml() {
       </table>
       ${mode === 'paste' && placed != null ? `
         <div style="font-size:0.72rem;color:var(--ink-soft);margin-top:6px">
-          The screen also says <strong>${placed} orders</strong>${dayTotal != null ? ` and ${fmt(dayTotal)}` : ''}.
-          That counts orders <em>placed</em> that day, so it is normally fewer than the entries —
-          a refund or a cancellation is an entry too, and a cancelled order may have been placed
-          weeks earlier.
+          The screen also says <strong>${placed} orders</strong>, which counts orders
+          <em>placed</em> that day. It can differ from the entries in either direction — a refund or
+          a cancellation is an entry too, and a cancelled order may have been placed weeks earlier,
+          while a wire order filled for another shop is counted there and listed in its own table.
         </div>` : ''}
     </div>`;
 
@@ -665,6 +871,26 @@ function osImportHtml() {
       <div style="font-size:0.72rem;color:var(--ink-soft);margin-top:4px">
         There is nowhere to file ${unallocated === 1 ? 'it' : 'them'}, so ${unallocated === 1 ? 'it is' : 'they are'}
         left out of the figures below. Worth looking at in OneStem before importing.
+      </div>
+    </div>`;
+
+  const comKeys = Object.keys(commission || {}).filter(k => Math.abs(commission[k]) > 0.005);
+  const comHtml = !comKeys.length ? '' : `
+    <div style="margin-top:12px;padding:10px;border-radius:6px;background:var(--paper);border:1px solid var(--border)">
+      <strong style="font-size:0.8rem">${comKeys.length === 1
+        ? `An expense of ${fmt(commission[comKeys[0]])} will be entered`
+        : `${comKeys.length} expense rows will be entered`}</strong>
+      <div style="font-size:0.72rem;color:var(--ink-soft);margin-top:4px">
+        The sending florist&rsquo;s commission on the wire orders above, which FSN keeps before paying
+        out — so it never appears on a bank statement, and the sales are counted gross.
+        Filed under <strong>FSN</strong>, dated month end.
+        ${comKeys.length === 1 ? '' : `<br>${comKeys.map(k => {
+          const [y, m] = k.split('-').map(Number);
+          return `${MONTHS_SHORT[m]} ${y} — ${fmt(commission[k])}`;
+        }).join('<br>')}`}
+      </div>
+      <div style="font-size:0.72rem;color:var(--mist);margin-top:4px">
+        Re-importing a month replaces this row rather than adding another.
       </div>
     </div>`;
 
@@ -722,6 +948,7 @@ function osImportHtml() {
       ${identityHtml}
       ${unallocHtml}
       ${checkHtml}
+      ${comHtml}
       ${cashHtml}
       ${splitHtml}
       ${changes.length ? `
@@ -751,5 +978,6 @@ function osImportHtml() {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { OS_PAY_CHANNEL, OS_LABEL, OS_BASE_COLS, OS_CHECK_COLS, osIds, osMoney, osLooksMoney,
                      osParseDate, osIso, osSplitCents, osAllocate, osNameColumns,
-                     osReadOrders, osCheckOrders, osBuildDays, osParsePaste, osParseWorkbook, osColumnSums, OS_CUTOVER_KEY, osMonthKeyAtOrAfter };
+                     osReadOrders, osCheckOrders, osBuildDays, osParsePaste, osWireTable, OS_WIRE_SOURCE,
+                     OS_COMMISSION_ID, osParseWorkbook, osColumnSums, OS_CUTOVER_KEY, osMonthKeyAtOrAfter };
 }
