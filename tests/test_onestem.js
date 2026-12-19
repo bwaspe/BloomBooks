@@ -329,6 +329,68 @@ ok('a day missing payment columns still reads', nr.orders.length, 1);
 ok('and only the columns present become channels', nr.payCols.map(p => p.id), ['os-card', 'os-house']);
 
 // ---------------------------------------------------------------------------
+// The commission row is rebuilt from THE WHOLE MONTH, not from the import
+// ---------------------------------------------------------------------------
+// The sales are written per day and replaced per day, so pasting the 18th
+// leaves the 17th alone. The commission row is per month, which is how the
+// other netted-out costs are entered -- so rebuilding it from the import
+// alone made a one-day paste speak for the month and silently wipe every
+// other day's commission. These pin the merge that fixes it.
+const DAY = (...ds) => { const o = {}; ds.forEach(d => { o[d] = {}; }); return o; };
+
+ok('one day, nothing stored yet',
+  OS.osCommissionMonths({ days: { '2026-11': DAY(17) }, comDays: { '2026-11': { 17: 35 } } }, {}),
+  { '2026-11': { days: { 17: 35 }, total: 35 } });
+
+ok('THE NEXT DAY ADDS TO IT, it does not replace the month',
+  OS.osCommissionMonths({ days: { '2026-11': DAY(18) }, comDays: { '2026-11': { 18: 20 } } },
+                        { '2026-11': { 17: 35 } }),
+  { '2026-11': { days: { 17: 35, 18: 20 }, total: 55 } });
+
+ok('re-importing a day corrects it rather than doubling it',
+  OS.osCommissionMonths({ days: { '2026-11': DAY(17) }, comDays: { '2026-11': { 17: 50 } } },
+                        { '2026-11': { 17: 35, 18: 20 } }),
+  { '2026-11': { days: { 17: 50, 18: 20 }, total: 70 } });
+
+ok('a covered day whose wire orders are gone clears its own figure',
+  OS.osCommissionMonths({ days: { '2026-11': DAY(17) }, comDays: {} },
+                        { '2026-11': { 17: 35, 18: 20 } }),
+  { '2026-11': { days: { 18: 20 }, total: 20 } });
+
+ok('the last day going means no row at all',
+  OS.osCommissionMonths({ days: { '2026-11': DAY(18) }, comDays: {} },
+                        { '2026-11': { 18: 20 } }),
+  { '2026-11': { days: {}, total: 0 } });
+
+ok('a day the import never saw is left alone',
+  OS.osCommissionMonths({ days: { '2026-11': DAY(17) }, comDays: { '2026-11': { 17: 35 } } },
+                        { '2026-11': { 3: 11.5 } }),
+  { '2026-11': { days: { 3: 11.5, 17: 35 }, total: 46.5 } });
+
+ok('a month the import does not touch is not even reported on',
+  Object.keys(OS.osCommissionMonths(
+    { days: { '2026-11': DAY(17) }, comDays: { '2026-11': { 17: 35 } } },
+    { '2026-10': { 4: 9 }, '2026-11': {} })),
+  ['2026-11']);
+
+ok('a spreadsheet spanning two months merges each on its own',
+  OS.osCommissionMonths(
+    { days: { '2026-10': DAY(30), '2026-11': DAY(2) },
+      comDays: { '2026-10': { 30: 8 }, '2026-11': { 2: 5 } } },
+    { '2026-10': { 1: 3 }, '2026-11': { 2: 99, 9: 4 } }),
+  { '2026-10': { days: { 1: 3, 30: 8 }, total: 11 },
+    '2026-11': { days: { 2: 5, 9: 4 }, total: 9 } });
+
+ok('the total is rounded to the cent, not left as float drift',
+  OS.osCommissionMonths({ days: { '2026-11': DAY(1) }, comDays: { '2026-11': { 1: 0.07 } } },
+                        { '2026-11': { 2: 0.1, 3: 0.2 } })['2026-11'].total,
+  0.37);
+
+okTrue('an import with no days at all returns nothing to write',
+  Object.keys(OS.osCommissionMonths({ days: {}, comDays: {} }, { '2026-11': { 17: 35 } })).length === 0,
+  'a month nobody imported must keep its row');
+
+// ---------------------------------------------------------------------------
 // Against the shop's real Dec 1 reports
 // ---------------------------------------------------------------------------
 const xlsxPath = F.findFile('sales-summary-2026-12-01-to-2026-12-01*.xlsx');

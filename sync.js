@@ -166,7 +166,7 @@ function parseAppData(raw) {
 const APPDATA_CONTAINERS = {
   transactions: 'object', dailySales: 'object', notes: 'object',
   reconciled: 'object', holidays: 'object', salesSheets: 'object',
-  salesMix: 'object', salesGroups: 'object',
+  salesMix: 'object', salesGroups: 'object', osCommission: 'object',
   deferrals: 'object', holidayBuy: 'object', monthClose: 'object',
   basisAdjust: 'object', bankRecon: 'object', rules: 'array', channels: 'array'
 };

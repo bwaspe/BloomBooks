@@ -608,14 +608,22 @@ function osBuild(names, rows, fallbackDate, stated, meta) {
     });
   }
 
-  // The sending florist's cut, by month, for the ledger row osApplyImport
-  // writes. Per month because that is how the other netted-out costs are
-  // entered and because one spreadsheet can span several.
+  // The sending florist's cut. The LEDGER ROW is per month, because that is
+  // how the other netted-out costs are entered, but the figure has to be kept
+  // PER DAY -- the same granularity the sales are written at, and for the same
+  // reason. A pasted screen is one day, so a row rebuilt from the paste alone
+  // would hold that day's commission and silently drop every other day's: the
+  // 18th would wipe the 17th. The sales never had that problem because they
+  // are written per day and replaced per day. Keeping the days is what lets
+  // the row be rebuilt from the whole month however little the import covers.
   const commission = {};
+  const comDays = {};
   orders.forEach(o => {
     if (!o.commission) return;
     const key = `${o.dt.y}-${o.dt.m}`;
     commission[key] = Math.round(((commission[key] || 0) + o.commission) * 100) / 100;
+    if (!comDays[key]) comDays[key] = {};
+    comDays[key][o.dt.d] = Math.round(((comDays[key][o.dt.d] || 0) + o.commission) * 100) / 100;
   });
   const readTotal = Math.round(orders.reduce((s, o) => s + o.total, 0) * 100) / 100;
 
@@ -662,12 +670,34 @@ function osBuild(names, rows, fallbackDate, stated, meta) {
   osImport = Object.assign({
     days: built.days, totals, changes, checks, sums,
     counted: orders.length, wireCounted: wire ? wire.orders.length : null,
-    commission, readTotal, problems,
+    commission, comDays, readTotal, problems,
     identity: osCheckOrders(orders),
     splits: built.splits, unallocated: built.unallocated,
     payCols: read.payCols, minD, maxD,
   }, meta || {});
   renderDailySalesPanel();
+}
+
+// What each month's commission row BECOMES once this import is applied: the
+// days it covers take this import's figures, every other day keeps what it
+// already had. Pure, and used by both the preview and the write, so the figure
+// shown can never differ from the figure entered.
+function osCommissionMonths(imp, stored) {
+  const out = {};
+  Object.keys((imp && imp.days) || {}).forEach(key => {
+    const days = Object.assign({}, (stored || {})[key] || {});
+    // Every day the import covers is replaced, INCLUDING DOWN TO NOTHING --
+    // otherwise removing the last wire order from a day would leave its charge
+    // behind for ever. Days the import says nothing about are left alone,
+    // which is the whole point: a one-day paste must not speak for the month.
+    Object.keys(imp.days[key]).forEach(d => { delete days[d]; });
+    const mine = ((imp.comDays || {})[key]) || {};
+    Object.keys(mine).forEach(d => { if (Math.abs(mine[d]) >= 0.005) days[d] = mine[d]; });
+    let total = 0;
+    Object.keys(days).forEach(d => { total += days[d]; });
+    out[key] = { days: days, total: Math.round(total * 100) / 100 };
+  });
+  return out;
 }
 
 function osApplyImport() {
@@ -716,20 +746,22 @@ function osApplyImport() {
   //
   // REPLACED, never added to, which is what lets it travel on the same press
   // as the sales. The id is the month, so re-importing overwrites its own row
-  // rather than booking the commission twice; owned rows are cleared for every
-  // month the import touches, so a correction that removes the last wire order
-  // removes the charge with it. A hand-entered FSN row carries no such id and
-  // is never touched.
+  // rather than booking the commission twice; the row is rebuilt from every
+  // day the month holds, so a correction that removes the last wire order
+  // removes the charge with it and a day the import never saw keeps its own.
+  // A hand-entered FSN row carries no such id and is never touched.
   if (!appData.transactions) appData.transactions = {};
+  if (!appData.osCommission) appData.osCommission = {};
+  const comNow = osCommissionMonths(osImport, appData.osCommission);
   let comTotal = 0;
-  Object.keys(osImport.days).forEach(key => {
+  Object.keys(comNow).forEach(key => {
+    const days = comNow[key].days;
+    if (Object.keys(days).length) appData.osCommission[key] = days;
+    else delete appData.osCommission[key];
     const list = appData.transactions[key];
-    if (!list) return;
-    for (let i = list.length - 1; i >= 0; i--)
+    if (list) for (let i = list.length - 1; i >= 0; i--)
       if (String(list[i].id || '').indexOf(OS_COMMISSION_ID) === 0) list.splice(i, 1);
-  });
-  Object.keys(osImport.commission).forEach(key => {
-    const amount = Math.round(osImport.commission[key] * 100) / 100;
+    const amount = comNow[key].total;
     if (Math.abs(amount) < 0.005) return;
     if (!appData.transactions[key]) appData.transactions[key] = [];
     const [y, m] = key.split('-').map(Number);
@@ -755,7 +787,7 @@ function osApplyImport() {
   saveData();
   renderDailySalesPanel();
   notify(`Imported ${days} day${days === 1 ? '' : 's'} from OneStem`
-       + (comTotal ? ` — and entered ${fmt(comTotal)} of wire commissions` : ''));
+       + (comTotal ? ` — wire commissions now stand at ${fmt(comTotal)}` : ''));
   if (typeof renderLedger === 'function') renderLedger();
 }
 
@@ -874,11 +906,19 @@ function osImportHtml() {
       </div>
     </div>`;
 
-  const comKeys = Object.keys(commission || {}).filter(k => Math.abs(commission[k]) > 0.005);
+  // The figure shown is the figure the ROW WILL HOLD, not this import's own
+  // share of it -- a one-day paste adds its day to a month that may already
+  // hold others, and showing only the day's own commission beside the words
+  // "will be entered" would simply be wrong.
+  const comNow = typeof osCommissionMonths === 'function'
+    ? osCommissionMonths(osImport, (typeof appData !== 'undefined' && appData.osCommission) || {}) : {};
+  const comKeys = Object.keys(comNow).filter(k => Math.abs(comNow[k].total) > 0.005);
+  const comCarried = comKeys.reduce((n, k) =>
+    n + (Math.abs(comNow[k].total - (commission[k] || 0)) > 0.005 ? 1 : 0), 0);
   const comHtml = !comKeys.length ? '' : `
     <div style="margin-top:12px;padding:10px;border-radius:6px;background:var(--paper);border:1px solid var(--border)">
       <strong style="font-size:0.8rem">${comKeys.length === 1
-        ? `An expense of ${fmt(commission[comKeys[0]])} will be entered`
+        ? `An expense of ${fmt(comNow[comKeys[0]].total)} will be entered`
         : `${comKeys.length} expense rows will be entered`}</strong>
       <div style="font-size:0.72rem;color:var(--ink-soft);margin-top:4px">
         The sending florist&rsquo;s commission on the wire orders above, which FSN keeps before paying
@@ -886,11 +926,13 @@ function osImportHtml() {
         Filed under <strong>FSN</strong>, dated month end.
         ${comKeys.length === 1 ? '' : `<br>${comKeys.map(k => {
           const [y, m] = k.split('-').map(Number);
-          return `${MONTHS_SHORT[m]} ${y} — ${fmt(commission[k])}`;
+          return `${MONTHS_SHORT[m]} ${y} — ${fmt(comNow[k].total)}`;
         }).join('<br>')}`}
       </div>
       <div style="font-size:0.72rem;color:var(--mist);margin-top:4px">
-        Re-importing a month replaces this row rather than adding another.
+        ${comCarried ? `Counts every day of the month already imported, not just ${
+          osImport.mode === 'paste' ? 'this day' : 'this file'} — so importing again tops it up rather than replacing it with one day&rsquo;s worth.`
+        : 'Re-importing a month replaces this row rather than adding another.'}
       </div>
     </div>`;
 
@@ -979,5 +1021,5 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = { OS_PAY_CHANNEL, OS_LABEL, OS_BASE_COLS, OS_CHECK_COLS, osIds, osMoney, osLooksMoney,
                      osParseDate, osIso, osSplitCents, osAllocate, osNameColumns,
                      osReadOrders, osCheckOrders, osBuildDays, osParsePaste, osWireTable, OS_WIRE_SOURCE,
-                     OS_COMMISSION_ID, osParseWorkbook, osColumnSums, OS_CUTOVER_KEY, osMonthKeyAtOrAfter };
+                     OS_COMMISSION_ID, osCommissionMonths, osParseWorkbook, osColumnSums, OS_CUTOVER_KEY, osMonthKeyAtOrAfter };
 }
