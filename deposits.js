@@ -383,6 +383,9 @@ function dpBuild(parsed, meta) {
     months, checks, deposits: parsed.deposits || [], period: parsed.period || null,
     dayCheck: dpDayCheck(parsed.rows, parsed.period),
     counted: parsed.rows.length, problems: parsed.problems || [],
+    // Which of this file's months have been entered from THIS upload, so a
+    // report covering more than one can be worked through a month at a time.
+    entered: {},
   }, meta || {});
   renderDailySalesPanel();
 }
@@ -436,8 +439,15 @@ function dpConfirm(key) {
   if (typeof auditLabel === 'function') auditLabel('OneStem fees from the deposit report');
   saveData();
   dsMarkDone(key, 'deposits', { merchant: m.merchant, onestem: m.onestem, collections: m.collections });
-  notify(`Entered ${fmt(rows.reduce((s, r) => s + r.amount, 0))} for ${MONTHS_SHORT[m.month]} ${m.year}`);
-  dpImport = null;
+  const total = dpR2(rows.reduce((s, r) => s + r.amount, 0));
+  notify(`Entered ${fmt(total)} for ${MONTHS_SHORT[m.month]} ${m.year}`);
+  // THE IMPORT STAYS. A file covering two months is the normal case, not an
+  // edge one -- pulling a few days past month end is the instruction, so the
+  // last day settles into the next month and lands in the same file. Clearing
+  // the import here meant entering December took January's button away with
+  // it, and the only way back to it was to upload the same file again.
+  if (!dpImport.entered) dpImport.entered = {};
+  dpImport.entered[key] = { total: total, rows: rows.length };
   renderDailySalesPanel();
   if (typeof renderLedger === 'function') renderLedger();
 }
@@ -473,6 +483,9 @@ function dpReportHtml() {
     .sort((a, b) => (a.year * 12 + a.month) - (b.year * 12 + b.month));
   const offChecks = (dpImport.checks || []).filter(c => Math.abs(c.ours - c.theirs) > 0.005);
   const offDays = (dpImport.dayCheck || []).filter(d => d.ours === null || Math.abs(d.off) > 0.02);
+  // "Not now" is the wrong word for a panel you have already entered a month
+  // from -- it reads as though nothing happened.
+  const enteredCount = months.filter(m => (dpImport.entered || {})[m.key]).length;
 
   return `
     <div style="font-size:0.78rem;padding:10px 0">
@@ -493,6 +506,11 @@ function dpReportHtml() {
       ${months.map(m => {
         const existing = dpExisting(m.key);
         const total = dpR2(m.merchant + m.onestem);
+        // Entered from this upload, a moment ago, as against rows that were
+        // already sitting in that month from some earlier report. Both are
+        // true at once once a month is entered, and they read very
+        // differently: one is a confirmation, the other a duplicate warning.
+        const done = (dpImport.entered || {})[m.key];
         return `
         <div style="border:1px solid var(--line);border-radius:6px;padding:10px 12px;margin-bottom:10px">
           <div style="font-weight:600;margin-bottom:6px">${escHtml(MONTHS_SHORT[m.month] + ' ' + m.year)}</div>
@@ -532,6 +550,12 @@ function dpReportHtml() {
               service charges among it.
             </div>` : ''}
 
+          ${done ? `
+            <div style="color:var(--green);margin-bottom:2px">
+              ✓ Entered — ${done.rows === 1 ? 'one row' : done.rows + ' rows'} totalling
+              ${dpFmt(done.total)}, dated ${escHtml(dsMonthEnd(m.year, m.month))} under
+              <strong>Payment Processing</strong>.
+            </div>` : `
           ${existing.length ? `<div style="color:var(--amber);margin-bottom:8px">
             ${existing.length === 1 ? 'A OneStem fee row is' : existing.length + ' OneStem fee rows are'}
             already in that month, totalling ${dpFmt(existing.reduce((s, t) => s + t.amount, 0))}.</div>` : ''}
@@ -541,7 +565,7 @@ function dpReportHtml() {
             dated ${escHtml(dsMonthEnd(m.year, m.month))} under <strong>Payment Processing</strong>,
             kept apart so OneStem's own cut stays visible behind the card rate.
           </div>
-          <button class="btn btn-primary btn-sm" onclick="dpConfirm('${jsArg(m.key)}')">Enter ${dpFmt(total)}</button>
+          <button class="btn btn-primary btn-sm" onclick="dpConfirm('${jsArg(m.key)}')">Enter ${dpFmt(total)}</button>`}
         </div>`;
       }).join('')}
 
@@ -577,7 +601,9 @@ function dpReportHtml() {
         <div style="color:var(--mist);font-size:0.73rem;margin-bottom:8px">
           Card collections match the day book on all ${dpImport.dayCheck.length} days.</div>` : ''}
 
-      <button class="btn btn-outline btn-sm" onclick="dpDismiss()">Not now</button>
+      <button class="btn btn-outline btn-sm" onclick="dpDismiss()">${
+        enteredCount ? (enteredCount === months.length ? 'Close' : 'Done for now') : 'Not now'
+      }</button>
     </div>`;
 }
 
@@ -602,5 +628,8 @@ function dpPanelHtml() {
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { dpMoney, dpLooksMoney, dpFindHeader, dpParseWorkbook,
-                     dpSplitOneStemFee, dpByMonth, dpDayCheck, DP_ROWS };
+                     dpSplitOneStemFee, dpByMonth, dpDayCheck, DP_ROWS,
+                     // The panel's own state, so a report spanning two months
+                     // can be walked through the way a person walks through it.
+                     dpBuild, dpConfirm, dpReportHtml, dpDismiss };
 }

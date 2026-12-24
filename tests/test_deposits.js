@@ -308,6 +308,93 @@ ok('a real difference is reported with its size',
 global.appData.dailySales = {};
 
 // ---------------------------------------------------------------------------
+// A report covering TWO months, entered one month at a time
+// ---------------------------------------------------------------------------
+// Two months in one file is the ordinary case, not an awkward one: the
+// instruction is to pull a few days past month end, so the last day of the
+// month settles into the next one and rides along in the same report. Entering
+// the first month used to throw the whole import away, which took the second
+// month's button with it -- the same file then had to be uploaded again to
+// reach a month it had already read.
+(function twoMonths() {
+  const notes = [];
+  let confirms = 0;
+  global.MONTHS_SHORT = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  global.dsMonthEnd = (y, m) =>
+    `${y}-${String(m + 1).padStart(2, '0')}-${new Date(y, m + 1, 0).getDate()}`;
+  global.dsMarkDone = () => {};
+  global.saveData = () => {};
+  global.renderDailySalesPanel = () => {};
+  global.renderLedger = () => {};
+  global.auditLabel = () => {};
+  global.notify = (m, bad) => notes.push((bad ? '!' : '') + m);
+  global.fmt = n => '$' + Math.abs(n).toFixed(2);
+  global.escHtml = s => String(s == null ? '' : s);
+  global.jsArg = s => String(s);
+  global.confirm = () => { confirms++; return true; };
+  global.appData.transactions = {};
+
+  // One November straggler that settled into a December deposit, and two
+  // December payments. 2026-10 is November, 2026-11 December: zero-based.
+  const parsed = DP.dpParseWorkbook(book([
+    tx(14039, '2026-12-01', '2026-11-07', 'Payment', '#10001 — 60.00', 60, 1.85, 0.36),
+    tx(14039, '2026-12-01', '2026-12-01', 'Payment', '#10003 — 80.00', 80, 2.62, 0.48),
+    tx(14039, '2026-12-03', '2026-12-02', 'Payment', '#10005 — 45.00', 45, 1.61, 0.27),
+  ], { coll: 185, one: -1.11, merch: -6.08, net: 177.81 }));
+  ok('the two-month file parses with no problems', parsed.problems, []);
+
+  DP.dpBuild(parsed, { file: 'two-months.xlsx' });
+  const buttons = () => (DP.dpReportHtml().match(/dpConfirm\('([^']+)'\)/g) || [])
+    .map(s => s.match(/'([^']+)'/)[1]);
+  const rowsIn = k => (global.appData.transactions[k] || []).length;
+
+  ok('both months are offered', buttons(), ['2026-10', '2026-11']);
+
+  DP.dpConfirm('2026-10');
+  okTrue('the panel is still open after entering the first month',
+         DP.dpReportHtml() !== '', 'panel went blank');
+  ok('and the second month still has its button', buttons(), ['2026-11']);
+  okTrue('the first month reads as entered, not as a duplicate warning',
+         /✓ Entered/.test(DP.dpReportHtml())
+           && !/already in that month/.test(DP.dpReportHtml()));
+  // November's straggler carries both a merchant fee and a OneStem fee, so it
+  // is two rows there as well. December is still untouched -- that nothing is
+  // in it here, and two rows are in it after the next call, is the whole point.
+  ok('only the first month has rows so far', [rowsIn('2026-10'), rowsIn('2026-11')], [2, 0]);
+
+  DP.dpConfirm('2026-11');
+  ok('the second month enters from the SAME upload',
+     [rowsIn('2026-10'), rowsIn('2026-11')], [2, 2]);
+  ok('and nothing is left to enter', buttons(), []);
+  ok('neither month needed the duplicate confirm', confirms, 0);
+  ok('both were reported', notes, ['Entered $2.21 for Nov 2026', 'Entered $4.98 for Dec 2026']);
+
+  // What went in must still be the file's own fee totals, split the documented
+  // way: merchant fees and OneStem's cut as two rows, never netted together.
+  const all = Object.keys(global.appData.transactions)
+    .reduce((s, k) => s.concat(global.appData.transactions[k]), []);
+  ok('what was entered equals the report\'s own fees',
+     r2(all.reduce((s, t) => s + t.amount, 0)), r2(6.08 + 1.11));
+  ok('every row is Payment Processing, dated its own month end',
+     all.map(t => t.category + ' ' + t.date).sort(),
+     ['Payment Processing 2026-11-30', 'Payment Processing 2026-11-30',
+      'Payment Processing 2026-12-31', 'Payment Processing 2026-12-31']);
+
+  // Re-uploading is still guarded: the point of keeping the import alive is to
+  // finish ONE file, not to lose the double-entry warning.
+  DP.dpBuild(parsed, { file: 'two-months.xlsx' });
+  ok('a fresh upload offers both months again', buttons(), ['2026-10', '2026-11']);
+  okTrue('and warns that rows are already there',
+         /already in that month/.test(DP.dpReportHtml()));
+  DP.dpConfirm('2026-11');
+  ok('which now goes through the duplicate confirm', confirms, 1);
+
+  DP.dpDismiss();
+  ok('closing the panel clears it', DP.dpReportHtml(), '');
+  global.appData.transactions = {};
+})();
+
+// ---------------------------------------------------------------------------
 // Against the shop's real deposit report
 // ---------------------------------------------------------------------------
 // The check that matters: our per-month figures, grouped by transaction date,
