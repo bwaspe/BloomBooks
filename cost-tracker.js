@@ -4343,13 +4343,36 @@ function ctSettlementWindow(lags, supplier, payDate) {
   });
   if (seen.length < CT_LAG_MIN_SAMPLES) {
     return { lo: ctShiftDay(payDate, -CT_LAG_BACK), hi: ctShiftDay(payDate, CT_LAG_FWD),
-             learned: false };
+             learned: false, min: null, max: null, n: seen.length };
   }
   const s = seen.slice().sort((a, b) => a - b);
   // A day either side of what has actually been seen. An invoice is dated
   // payDate minus the lag, so the LARGEST lag gives the EARLIEST invoice.
+  // min/max are carried out so a payment that falls OUTSIDE this window can say
+  // what it fell outside of -- "3 days, where this supplier's usual is 1" is an
+  // explanation, "no invoice near that date" is not.
   return { lo: ctShiftDay(payDate, -(s[s.length - 1] + 1)),
-           hi: ctShiftDay(payDate, -s[0] + 1), learned: true };
+           hi: ctShiftDay(payDate, -s[0] + 1), learned: true,
+           min: s[0], max: s[s.length - 1], n: s.length };
+}
+
+// How a supplier usually settles, in words, for the one row that did not.
+function ctUsualLagText(win) {
+  if (!win.learned) return '';
+  const d = n => n === 1 ? '1 day' : n + ' days';
+  if (win.min === win.max) return win.min === 0 ? 'the same day' : d(win.min);
+  // '0–1 day' is not English. The commonest learned range by far is 0–1, which
+  // in a shop is said as "the same day or the next".
+  if (win.min === 0) {
+    return win.max === 1 ? 'the same day or the next'
+                         : 'the same day to ' + d(win.max) + ' after';
+  }
+  return win.min + '–' + win.max + ' days';
+}
+
+// The blanket window, used only as the fallback below.
+function ctBlanketWindow(payDate) {
+  return { lo: ctShiftDay(payDate, -CT_LAG_BACK), hi: ctShiftDay(payDate, CT_LAG_FWD) };
 }
 
 function ctUnmatchedPayments() { return ctReconcilePayments().missing; }
@@ -4357,7 +4380,7 @@ function ctExplainedPayments() { return ctReconcilePayments().explained; }
 
 function ctReconcilePayments() {
   const invoices = ctData.invoices.filter(i => ctEffDate(i));
-  if (!invoices.length) return { missing: [], explained: [] };
+  if (!invoices.length) return { missing: [], explained: [], late: [] };
   const start = ctReconcileFrom();
   const cutoff = ctShiftDay(new Date().toISOString().slice(0, 10), -CT_GRACE_DAYS);
 
@@ -4365,7 +4388,7 @@ function ctReconcilePayments() {
   const pool = invoices.map(i => ({ d: ctEffDate(i), c: ctCents(i.total),
                                     sup: i.supplier, id: i.id,
                                     num: i.invoiceNumber || '', used: false }));
-  const out = [], explained = [];
+  const out = [], explained = [], late = [];
   const lags = ctVendorLags();
   ctCogsPayments().forEach(t => {
     if (t.date < start || t.date > cutoff) return;
@@ -4379,7 +4402,44 @@ function ctReconcilePayments() {
     const lo = win.lo, hi = win.hi;
     const cands = pool.filter(p => !p.used && p.d >= lo && p.d <= hi && ctSameVendor(name, p.sup));
     const target = ctCents(t.amount);
-    const r = ctClassifyPayment(cands, target, name);
+    let r = ctClassifyPayment(cands, target, name);
+
+    // SECOND PASS, when the learned window found nothing at all.
+    //
+    // The narrowing above is what stops subset-sum inventing explanations
+    // across 19 days, and it earns its place: 78 of the 86 payments since
+    // September match exactly inside it. But it leaves only ONE day of slack
+    // beyond the widest lag a supplier has ever shown, so the first time one
+    // settles later than usual the paperwork falls outside and the payment is
+    // reported as having none -- which sends you hunting for an invoice that is
+    // already filed. A December DVFG debit was exactly five DVFlora invoices
+    // delivered three days earlier; DVFlora had settled next-day ten times
+    // running, so the window shut two days short and never saw them.
+    //
+    // So: try the blanket window, and accept ONLY an exact match from it.
+    // A 'fee', 'short' or 'loose' result from a window this wide is precisely
+    // the invented explanation the narrowing exists to prevent -- there, the
+    // original "no paperwork" verdict stands. And an exact match found this way
+    // is never reported as clean: it goes to its own panel saying how late it
+    // settled, so an amount that lines up by coincidence can be caught by eye.
+    let lateBy = 0, wide = null;
+    if (r.kind === 'none' && win.learned) {
+      const w = ctBlanketWindow(t.date);
+      const wider = pool.filter(p => !p.used && p.d >= w.lo && p.d <= w.hi &&
+                                     ctSameVendor(name, p.sup));
+      const rw = ctClassifyPayment(wider, target, name);
+      // Kept even when it is refused, so the row below can say what the wider
+      // look actually found. "No unmatched invoice near that date" is a lie
+      // when there were six of them and they simply did not add up.
+      wide = { n: wider.length, kind: rw.kind, best: rw.best, lo: w.lo };
+      if (rw.kind === 'exact') {
+        r = rw;
+        // The EARLIEST invoice in the match is the one that fell furthest
+        // outside, so it is the lag worth quoting.
+        lateBy = Math.max(...rw.pick.map(p => Math.round(
+          (Date.parse(t.date + 'T00:00:00') - Date.parse(p.d + 'T00:00:00')) / 864e5)));
+      }
+    }
 
     // Settled invoices come out of the pool so they cannot settle a second
     // payment. A SHORT match deliberately does not consume: the paperwork
@@ -4387,7 +4447,14 @@ function ctReconcilePayments() {
     // what a later payment covers -- and consuming it also robbed the
     // unlinked-vendor suggestions of the very invoices they name.
     if (r.pick && r.kind !== 'short') r.pick.forEach(p => { p.used = true; });
-    if (r.kind === 'exact') return;
+    if (r.kind === 'exact') {
+      if (lateBy) {
+        late.push({ ...t, lag: lateBy, usual: ctUsualLagText(win), seen: win.n,
+                    picked: r.pick.map(p => ({ d: p.d, c: p.c, sup: p.sup,
+                                               id: p.id, num: p.num })) });
+      }
+      return;
+    }
 
     // Explained, but not clean. These used to be reported as reconciled, which
     // is how a $16.50 delivery charge went missing 11 times without a word.
@@ -4441,13 +4508,22 @@ function ctReconcilePayments() {
               ' near that date';
       } else if (!known) {
         why = 'this bank name is not linked to any supplier';
+      } else if (wide && wide.n) {
+        // Their usual window held nothing, but looking back the full 16 days
+        // found paperwork that does not add up to this. Saying "no invoice near
+        // that date" here would send you looking for a document that is filed.
+        why = 'nothing inside their usual ' + ctUsualLagText(win) + '; back to ' +
+              wide.lo + ' there ' + (wide.n === 1 ? 'is 1 invoice' : 'are ' + wide.n +
+              ' invoices') + ', ' + (wide.best
+                ? 'closest ' + (wide.best.sum / 100).toFixed(2)
+                : 'none of them matching');
       } else {
         why = 'this supplier has no unmatched invoice near that date';
       }
     }
     out.push(Object.assign({}, t, { _why: why, _cands: cands.length, _suggest: suggest }));
   });
-  return { missing: out, explained: explained };
+  return { missing: out, explained: explained, late: late };
 }
 
 // ============================================================
@@ -4889,10 +4965,11 @@ function renderCtMissingInvoices() {
   // something to go and find; a payment whose paperwork is short by exactly the
   // delivery charge is something to agree to. Mixing them made the second
   // invisible -- it was reported as a clean match for two months.
-  let missing = [], explained = [];
-  try { const r = ctReconcilePayments(); missing = r.missing; explained = r.explained; }
+  let missing = [], explained = [], late = [];
+  try { const r = ctReconcilePayments();
+        missing = r.missing; explained = r.explained; late = r.late || []; }
   catch (e) { el.innerHTML = ''; return; }   // never take the dashboard down with it
-  const explainedHtml = ctExplainedPaymentsHtml(explained);
+  const explainedHtml = ctLatePaymentsHtml(late) + ctExplainedPaymentsHtml(explained);
 
   if (!missing.length) {
     el.innerHTML = `<div style="margin-bottom:16px;padding:10px 12px;border-radius:6px;
@@ -4948,6 +5025,52 @@ function renderCtMissingInvoices() {
       ${missing.length > 40 ? `<div style="font-size:0.72rem;color:var(--ink-soft);margin-top:6px">
         …and ${missing.length - 40} more.</div>` : ''}
     </div>` + explainedHtml;
+}
+
+// Payments that DO add up, but only once the search looked past the window this
+// supplier's own history had taught. Reported rather than passed as clean, and
+// in a panel of its own rather than among the differences above: the money is
+// right to the cent, so "does not add up to them" would be the wrong heading
+// and the settle button there would be meaningless. There is nothing to do
+// except glance at it -- which is the point, because a wider window is also how
+// an amount could line up by coincidence.
+function ctLatePaymentsHtml(rows) {
+  if (!rows || !rows.length) return '';
+  const money = c => '$' + (c / 100).toFixed(2);
+  const day = n => n === 1 ? '1 day' : n + ' days';
+  return `
+    <div style="margin-bottom:16px;padding:10px 12px;border-radius:8px;
+                background:var(--paper);border:1px solid var(--blue-light)">
+      <strong style="font-size:0.82rem">${rows.length} payment${rows.length === 1 ? '' : 's'}
+        matched, but settled later than usual</strong>
+      <div style="font-size:0.72rem;color:var(--ink-soft);margin:4px 0 8px">
+        The paperwork is here and adds up to the cent. It only sat further from the
+        payment than this supplier has ever settled before, so it is shown once rather
+        than passed silently — worth a glance in case the amount lines up by coincidence.
+      </div>
+      <div class="staging-table-wrap">
+        <table>
+          <thead><tr><th>Date</th><th>Vendor</th><th style="text-align:right">Paid</th>
+                     <th>What settled it</th></tr></thead>
+          <tbody>
+            ${rows.slice(0, 20).map(t => `
+              <tr>
+                <td style="white-space:nowrap">${escHtml(t.date)}</td>
+                <td>${escHtml(String(t.vendor || t.desc || '').slice(0, 34))}</td>
+                <td class="amount-out" style="text-align:right">${fmt(t.amount)}</td>
+                <td style="font-size:0.7rem;color:var(--ink-soft)">
+                  <span style="color:var(--blue);font-weight:500">Settled after ${day(t.lag)},
+                    where this supplier's usual is ${escHtml(t.usual)}</span><br>
+                  ${t.picked.map(p => escHtml(p.num ? '#' + p.num : p.d) +
+                      ctOpenLineBtn(p.id, 'Open this invoice')).join(' + ')}
+                  = ${money(t.picked.reduce((s, p) => s + p.c, 0))}, dated
+                  ${escHtml(t.picked[0] ? t.picked[0].d : '')}.
+                </td>
+              </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
 }
 
 // Payments whose invoices ARE here, but do not add up to them. Rendered apart
@@ -5028,8 +5151,194 @@ function ctExplainedPaymentsHtml(rows) {
     </div>`;
 }
 
+// ============================================================
+// ARRANGING THE COST DASHBOARD
+//
+// Eleven blocks stack down this page and which of them matters most is a
+// question about how the shop works, not about the app: whoever is chasing
+// paperwork wants the unmatched payments at the top, whoever is buying wants the
+// price alerts there. So the order is the owner's, and it is saved.
+//
+// The order lives in ctData, not localStorage, so it travels with the rest of
+// the cost tracker through the sheet rather than being a quirk of one browser.
+//
+// CT_DASH_DEFAULT must match the markup's own order, and is used for one thing
+// only: putting it back. Everything else works off what is actually in the DOM,
+// so a block ADDED to index.html later appears (appended) instead of vanishing
+// because a saved order from last year has never heard of it -- the same rule
+// CT_RESET_CLEARS follows by clearing named keys rather than whole objects.
+const CT_DASH_DEFAULT = ['missing', 'kpi', 'charts', 'trend', 'alerts', 'margin',
+                         'budget', 'stale', 'counting', 'account', 'history'];
+
+let ctRearranging = false;
+
+function ctDashBlocks() {
+  const stack = document.getElementById('ct-dash-stack');
+  return stack ? Array.from(stack.children).filter(e => e.dataset && e.dataset.ctBlock) : [];
+}
+
+// The saved order, with any block the DOM has and the order does not appended,
+// and any it names but no longer exists dropped.
+function ctDashOrder() {
+  const have = ctDashBlocks().map(e => e.dataset.ctBlock);
+  const saved = Array.isArray(ctData.dashOrder) ? ctData.dashOrder : [];
+  const kept = saved.filter(k => have.indexOf(k) >= 0);
+  return kept.concat(have.filter(k => kept.indexOf(k) < 0));
+}
+
+// Put the DOM in that order. Called before the charts are drawn, deliberately:
+// a canvas keeps its bitmap when it is moved, but redrawing into one that has
+// just been reparented is one fewer thing to be clever about.
+function ctApplyDashOrder() {
+  const stack = document.getElementById('ct-dash-stack');
+  if (!stack) return;
+  const by = {};
+  ctDashBlocks().forEach(e => { by[e.dataset.ctBlock] = e; });
+  ctDashOrder().forEach(k => { if (by[k]) stack.appendChild(by[k]); });
+}
+
+function ctSaveDashOrder() {
+  ctData.dashOrder = ctDashBlocks().map(e => e.dataset.ctBlock);
+  ctSave();
+}
+
+function ctDashResetOrder() {
+  // Filtered to what exists, then anything new appended -- same rule as above.
+  const have = ctDashBlocks().map(e => e.dataset.ctBlock);
+  ctData.dashOrder = CT_DASH_DEFAULT.filter(k => have.indexOf(k) >= 0)
+    .concat(have.filter(k => CT_DASH_DEFAULT.indexOf(k) < 0));
+  ctSave();
+  ctApplyDashOrder();
+  ctRenderRearrangeBars();
+  notify('Back to the usual order');
+}
+
+// Each block gets a title bar it only shows while rearranging. Injected rather
+// than written into index.html eleven times, and the title comes off the block's
+// own data-ct-title so the two cannot disagree.
+function ctRenderRearrangeBars() {
+  ctDashBlocks().forEach((e, i, all) => {
+    let bar = e.querySelector(':scope > .ct-block-bar');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.className = 'ct-block-bar';
+      e.insertBefore(bar, e.firstChild);
+    }
+    const key = e.dataset.ctBlock;
+    // Arrows as well as a grip. Dragging is quicker once you know it works;
+    // the arrows are what make this usable one-handed, on a phone, and with a
+    // keyboard -- staff key through these screens without the mouse.
+    bar.innerHTML = `
+      <span class="ct-grip" title="Drag to move this block">⠿</span>
+      <span class="ct-block-name">${escHtml(e.dataset.ctTitle || key)}</span>
+      <span style="margin-left:auto;display:flex;gap:4px">
+        <button class="btn btn-outline btn-xs" ${i === 0 ? 'disabled' : ''}
+                onclick="ctDashMove('${ctJsArg(key)}',-1)" title="Move up">↑</button>
+        <button class="btn btn-outline btn-xs" ${i === all.length - 1 ? 'disabled' : ''}
+                onclick="ctDashMove('${ctJsArg(key)}',1)" title="Move down">↓</button>
+      </span>`;
+  });
+}
+
+function ctDashMove(key, delta) {
+  const all = ctDashBlocks();
+  const i = all.findIndex(e => e.dataset.ctBlock === key);
+  const j = i + delta;
+  if (i < 0 || j < 0 || j >= all.length) return;
+  const stack = document.getElementById('ct-dash-stack');
+  if (delta < 0) stack.insertBefore(all[i], all[j]);
+  else stack.insertBefore(all[j], all[i]);
+  ctSaveDashOrder();
+  ctRenderRearrangeBars();
+}
+
+function ctRenderDashArrange() {
+  const el = document.getElementById('ct-dash-arrange');
+  if (!el) return;
+  const moved = Array.isArray(ctData.dashOrder) &&
+    ctDashOrder().join() !== CT_DASH_DEFAULT.filter(
+      k => ctDashBlocks().some(e => e.dataset.ctBlock === k)).join();
+  el.innerHTML = ctRearranging
+    ? `<span style="font-size:0.72rem;color:var(--ink-soft);margin-right:8px">
+         Drag a block by its handle, or use the arrows.</span>
+       <button class="btn btn-outline btn-sm" style="font-size:0.72rem"
+               onclick="ctDashResetOrder()">Usual order</button>
+       <button class="btn btn-primary btn-sm" style="font-size:0.72rem;margin-left:6px"
+               onclick="ctToggleRearrange()">Done</button>`
+    : `<button class="btn btn-outline btn-sm" style="font-size:0.72rem"
+               onclick="ctToggleRearrange()"
+               title="Change the order these blocks appear in">Rearrange page</button>${
+         moved ? `<span style="font-size:0.68rem;color:var(--mist);margin-left:8px"
+                        title="This page is in an order you set">your order</span>` : ''}`;
+}
+
+function ctToggleRearrange() {
+  const stack = document.getElementById('ct-dash-stack');
+  if (!stack) return;
+  ctRearranging = !ctRearranging;
+  stack.classList.toggle('ct-rearranging', ctRearranging);
+  if (ctRearranging) { ctRenderRearrangeBars(); ctWireDashDrag(); }
+  ctRenderDashArrange();
+  // Redrawn on the way out, because a chart that was display:none while its
+  // container had no height comes back sized to nothing otherwise. Cheaper to
+  // redraw once than to be clever about it.
+  if (!ctRearranging) renderCtDashboard();
+}
+
+// Pointer events, not HTML5 drag-and-drop: the latter does not fire on touch at
+// all, and this app gets opened on a phone. The blocks are collapsed to one-line
+// bars while rearranging, so a live swap is smooth -- dragging a 600px chart
+// around a 3000px page, which is what grabbing the real block would mean, is
+// not something anyone would use twice.
+function ctWireDashDrag() {
+  const stack = document.getElementById('ct-dash-stack');
+  if (!stack || stack._ctDragWired) return;
+  stack._ctDragWired = true;
+  let held = null;
+
+  stack.addEventListener('pointerdown', ev => {
+    if (!ctRearranging) return;
+    const grip = ev.target.closest && ev.target.closest('.ct-grip');
+    if (!grip) return;
+    held = grip.closest('.ct-block');
+    if (!held) return;
+    held.classList.add('ct-dragging');
+    grip.setPointerCapture(ev.pointerId);
+    ev.preventDefault();
+  });
+
+  stack.addEventListener('pointermove', ev => {
+    if (!held) return;
+    // Which bar is the pointer over? Compared against each one's own midpoint,
+    // so the swap happens when you have actually passed it rather than as soon
+    // as you nudge.
+    for (const other of ctDashBlocks()) {
+      if (other === held) continue;
+      const r = other.getBoundingClientRect();
+      if (ev.clientY > r.top && ev.clientY < r.bottom) {
+        const after = ev.clientY > r.top + r.height / 2;
+        stack.insertBefore(held, after ? other.nextSibling : other);
+        break;
+      }
+    }
+    ev.preventDefault();
+  });
+
+  const drop = () => {
+    if (!held) return;
+    held.classList.remove('ct-dragging');
+    held = null;
+    ctSaveDashOrder();
+    ctRenderRearrangeBars();
+  };
+  stack.addEventListener('pointerup', drop);
+  stack.addEventListener('pointercancel', drop);
+}
+
 function renderCtDashboard() { return ctWithLookups(renderCtDashboardNow); }
 function renderCtDashboardNow() {
+  ctApplyDashOrder();
+  ctRenderDashArrange();
   renderCtStorageWarning();
   renderCtMissingInvoices();
   renderCtSupplierAccount();
@@ -5747,6 +6056,80 @@ function ctInvoiceFiltersChanged() {
   ctRenderInvoiceList();
 }
 
+// How the invoice list is ordered. Five ways, because the question behind it
+// changes: by date to see what came in, by supplier to read one account's
+// paperwork together, by total to find the big ones, by number to track a gap
+// in a run, by lines to find the invoice worth checking the scan of.
+//
+// Saved in ctData, like the page order and for the same reason -- it is a
+// preference, not a filter. The search and date boxes above it deliberately do
+// NOT persist: a filter hides invoices, and a hidden invoice you did not hide
+// yourself is how you conclude an invoice was never entered.
+const CT_INV_SORTS = [
+  { key: 'date',     label: 'Date',       get: i => ctEffDate(i) || '' },
+  { key: 'supplier', label: 'Supplier',   get: i => String(i.supplier || '').toLowerCase() },
+  { key: 'number',   label: 'Invoice #',  get: i => String(i.invoiceNumber || '') },
+  { key: 'items',    label: 'Lines',      get: i => (i.items || []).length },
+  { key: 'total',    label: 'Total',      get: i => Number(i.total) || 0 },
+];
+
+function ctInvoiceSort() {
+  const saved = ctData.invoiceSort || {};
+  const ok = CT_INV_SORTS.some(s => s.key === saved.key);
+  return { key: ok ? saved.key : 'date', dir: saved.dir === 'asc' ? 'asc' : 'desc' };
+}
+
+// Clicking the column already sorted by turns it round; clicking another starts
+// it in the direction that column is normally wanted in -- newest first, biggest
+// first, but suppliers and invoice numbers A to Z.
+function ctSetInvoiceSort(key) {
+  const cur = ctInvoiceSort();
+  const alpha = key === 'supplier' || key === 'number';
+  ctData.invoiceSort = key === cur.key
+    ? { key: key, dir: cur.dir === 'asc' ? 'desc' : 'asc' }
+    : { key: key, dir: alpha ? 'asc' : 'desc' };
+  ctSave();
+  window._ctInvoicePage = 0;   // page 4 of the old order means nothing in the new
+  ctRenderInvoiceList();
+}
+
+function ctSortInvoices(list) {
+  const cur = ctInvoiceSort();
+  const col = CT_INV_SORTS.find(s => s.key === cur.key) || CT_INV_SORTS[0];
+  const sign = cur.dir === 'asc' ? 1 : -1;
+  // Sorted on a COPY, and tie-broken down to the id, so the order is the same
+  // every render. Two invoices from one supplier on one day with no number
+  // between them otherwise swap places whenever the page is redrawn.
+  const blank = v => typeof v === 'string' && v.trim() === '';
+  return list.slice().sort((a, b) => {
+    const x = col.get(a), y = col.get(b);
+    // A missing value sinks to the bottom whichever way the column is pointing.
+    // Sorting by invoice number is asking to see the numbered run; a dozen
+    // scans that never carried a number, piled at the top, is the one thing
+    // that would hide it. A line COUNT of zero is a real zero, not a blank,
+    // which is why this tests for an empty string rather than falsiness.
+    if (blank(x) !== blank(y)) return blank(x) ? 1 : -1;
+    if (x < y) return -sign;
+    if (x > y) return sign;
+    const d = (ctEffDate(b) || '').localeCompare(ctEffDate(a) || '');
+    return d || String(a.id).localeCompare(String(b.id));
+  });
+}
+
+function ctInvoiceSortHtml() {
+  const el = document.getElementById('ct-invoice-sort');
+  if (!el) return;
+  // Nothing to sort is not a choice to offer.
+  if (!(ctData.invoices || []).length) { el.innerHTML = ''; return; }
+  const cur = ctInvoiceSort();
+  el.innerHTML = `<div class="ct-sort-bar"><span>Sort by</span>${
+    CT_INV_SORTS.map(s => `<button class="${s.key === cur.key ? 'on' : ''}"
+      onclick="ctSetInvoiceSort('${ctJsArg(s.key)}')"
+      title="${s.key === cur.key ? 'Click again to reverse' : 'Sort by ' + s.label}">${
+      escHtml(s.label)}${s.key === cur.key ? (cur.dir === 'asc' ? ' ↑' : ' ↓') : ''
+      }</button>`).join('')}</div>`;
+}
+
 function ctRenderInvoiceList() {
   const invList = document.getElementById('ct-invoice-list');
   const invCount = document.getElementById('ct-invoice-count');
@@ -5765,7 +6148,7 @@ function ctRenderInvoiceList() {
   const dateStart = document.getElementById('ct-inv-date-start')?.value;
   const dateEnd = document.getElementById('ct-inv-date-end')?.value;
 
-  let filtered = [...ctData.invoices].sort((a,b)=>ctEffDate(b).localeCompare(ctEffDate(a)));
+  let filtered = ctSortInvoices(ctData.invoices);
 
   if (supplierFilter !== 'all') filtered = filtered.filter(i => i.supplier === supplierFilter);
   if (search) filtered = filtered.filter(i => i.supplier.toLowerCase().includes(search) || (i.invoiceNumber||'').toLowerCase().includes(search));
@@ -5773,6 +6156,7 @@ function ctRenderInvoiceList() {
   if (dateEnd) filtered = filtered.filter(i => ctEffDate(i) <= dateEnd);
 
   if (invCount) invCount.textContent = `${ctData.invoices.length} invoice${ctData.invoices.length!==1?'s':''}${filtered.length!==ctData.invoices.length ? ` (${filtered.length} match filters)` : ''}`;
+  ctInvoiceSortHtml();
 
   if (ctData.invoices.length === 0) {
     invList.innerHTML = `<div class="empty-state"><div class="empty-icon">📄</div>No invoices yet</div>`;

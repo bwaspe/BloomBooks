@@ -63,7 +63,7 @@ window.BB_ERRORS = [];
 <meta name="apple-mobile-web-app-title" content="Bloom Books">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js" integrity="sha512-CQBWl4fJHWbryGE+Pc7UAxWMUMNMWzWxF4SQo9CgkJIN1kx6djDQZjh3Y8SZ1d+6I+1zze6Z7kHXO7q3UyZAWw==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
-<link rel="stylesheet" href="styles.css?v=20261219a">
+<link rel="stylesheet" href="styles.css?v=20261224a">
 </head>
 <body>
 <button id="ct-back-btn" onclick="ctGoBack()" style="display:none;position:fixed;bottom:24px;left:24px;z-index:1000;
@@ -361,8 +361,19 @@ uncategorised, which is visible and safe.
 </div>
 <!-- storage state: nothing saved, nothing readable, or nothing here at all -->
 <div id="ct-storage-warning"></div>
+<!-- Rearranging the page. Its own line rather than another filter: it changes
+     the page, it does not narrow what is on it. -->
+<div style="display:flex;justify-content:flex-end;margin-bottom:10px">
+<div id="ct-dash-arrange"></div>
+</div>
+<div id="ct-dash-stack">
+<div class="ct-block" data-ct-block="missing" data-ct-title="Payments with no invoice">
 <div id="ct-missing-invoices"></div>
+</div>
+<div class="ct-block" data-ct-block="kpi" data-ct-title="The figures across the top">
 <div class="ct-kpi-row" id="ct-kpi-row"></div>
+</div>
+<div class="ct-block" data-ct-block="charts" data-ct-title="Spend by Category and by Supplier">
 <div class="ct-chart-grid">
 <div class="chart-wrap" style="margin:0">
 <h3 style="font-size:0.9rem;margin-bottom:14px">Spend by Category</h3>
@@ -373,10 +384,14 @@ uncategorised, which is visible and safe.
 <div style="position:relative;height:220px"><canvas id="ct-supplier-chart"></canvas></div>
 </div>
 </div>
+</div>
+<div class="ct-block" data-ct-block="trend" data-ct-title="Monthly Purchasing Spend">
 <div class="chart-wrap">
 <h3 style="font-size:0.9rem;margin-bottom:14px">Monthly Purchasing Spend</h3>
 <div style="position:relative;height:260px"><canvas id="ct-trend-chart"></canvas></div>
 </div>
+</div>
+<div class="ct-block" data-ct-block="alerts" data-ct-title="Recent Price Alerts">
 <div class="ct-price-table">
 <div class="ct-price-table-header">
 <h3>Recent Price Alerts</h3>
@@ -386,29 +401,43 @@ uncategorised, which is visible and safe.
 <div class="empty-state"><div class="empty-icon">🌱</div>No invoices processed yet — upload one to get started</div>
 </div>
 </div>
+</div>
+<div class="ct-block" data-ct-block="margin" data-ct-title="Potential Margin">
 <div class="chart-wrap">
 <h3>💰 Potential Margin</h3>
 <p style="font-size:0.75rem;color:var(--mist);margin-bottom:12px">Cost vs. your set retail price for the current period — not actual sales data, since BloomBooks doesn't have POS integration. This shows what margin you'd realize <em>if</em> everything sold at the retail price you've set.</p>
 <div id="ct-margin-body"></div>
 </div>
+</div>
+<div class="ct-block" data-ct-block="budget" data-ct-title="Budget Baseline">
 <div class="chart-wrap">
 <h3>📊 Budget Baseline</h3>
 <p style="font-size:0.75rem;color:var(--mist);margin-bottom:12px">Compares the selected period's spend against the historical average for that same calendar month in prior years — accounts for seasonality automatically as more history builds up.</p>
 <div id="ct-budget-body"></div>
 </div>
+</div>
+<div class="ct-block" data-ct-block="stale" data-ct-title="Stale Margins">
 <div class="chart-wrap">
 <h3>⚠️ Stale Margins</h3>
 <p style="font-size:0.75rem;color:var(--mist);margin-bottom:12px">Items where cost has moved since you last set a retail price, but the retail price hasn't been updated to match.</p>
 <div id="ct-stale-margin-body"></div>
 </div>
+</div>
+<div class="ct-block" data-ct-block="counting" data-ct-title="Stems or bunches">
 <div class="chart-wrap">
 <h3>🌿 Stems or bunches</h3>
 <p style="font-size:0.75rem;color:var(--mist);margin-bottom:12px">Nobody counts stems of limonium, gyp, statice or ruscus — the bunch is the unit. Settle a family here once and it stops being reported as a missing stem count in the holiday purchase tables. Flowers and greens only; a case of vases is a pack count, which is a different question.</p>
 <div id="ct-counting-body"></div>
 </div>
-<!-- Directly above Invoice History, at the owner's request: the account asks
-     which day did not add up, and the history below is where you go to look. -->
+</div>
+<div class="ct-block" data-ct-block="account" data-ct-title="Supplier Account">
+<!-- Directly above Invoice History BY DEFAULT, at the owner's request: the
+     account asks which day did not add up, and the history below is where you go
+     to look. The order is rearrangeable now, so this is where it starts, not
+     where it stays -- ctDashResetOrder puts it back. -->
 <div id="ct-supplier-account"></div>
+</div>
+<div class="ct-block" data-ct-block="history" data-ct-title="Invoice History">
 <div class="ct-invoice-history">
 <div class="ct-price-table-header">
 <h3>Invoice History</h3>
@@ -422,10 +451,13 @@ uncategorised, which is visible and safe.
 <input type="date" id="ct-inv-date-start" onchange="ctInvoiceFiltersChanged()" title="From date" style="font-size:0.78rem;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--ink)">
 <input type="date" id="ct-inv-date-end" onchange="ctInvoiceFiltersChanged()" title="To date" style="font-size:0.78rem;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--ink)">
 </div>
+<div id="ct-invoice-sort"></div>
 <div id="ct-invoice-list">
 <div class="empty-state"><div class="empty-icon">📄</div>No invoices yet</div>
 </div>
 <div id="ct-invoice-pagination" style="display:flex;justify-content:center;align-items:center;gap:14px;margin-top:12px;font-size:0.78rem"></div>
+</div>
+</div>
 </div>
 </div>
 
@@ -615,36 +647,36 @@ Same real vendor sometimes shows up under different printed names (e.g. "A. Perr
      normal reload can keep running yesterday's JavaScript against today's data --
      which has now twice looked like a bug in the figures rather than a stale file.
      Bump this string on every deploy that changes app code. -->
-<script src="config.js?v=20261219a"></script>
-<script src="utils.js?v=20261219a"></script>
-<script src="schema.js?v=20261219a"></script>
-<script src="sync.js?v=20261219a"></script>
-<script src="periodlock.js?v=20261219a"></script>
-<script src="audit.js?v=20261219a"></script>
-<script src="versions.js?v=20261219a"></script>
-<script src="ledger.js?v=20261219a"></script>
-<script src="reports.js?v=20261219a"></script>
-<script src="trends.js?v=20261219a"></script>
-<script src="holiday-sync.js?v=20261219a"></script>
-<script src="epx.js?v=20261219a"></script>
-<script src="venmo.js?v=20261219a"></script>
-<script src="payouts.js?v=20261219a"></script>
-<script src="stripe-fee.js?v=20261219a"></script>
-<script src="xlsx.js?v=20261219a"></script>
-<script src="daily-sales.js?v=20261219a"></script>
-<script src="onestem.js?v=20261219a"></script>
-<script src="sales-mix.js?v=20261219a"></script>
-<script src="deposits.js?v=20261219a"></script>
-<script src="jurisdiction.js?v=20261219a"></script>
-<script src="import-trainer.js?v=20261219a"></script>
-<script src="reconcile.js?v=20261219a"></script>
-<script src="cost-tracker.js?v=20261219a"></script>
-<script src="colour-buying.js?v=20261219a"></script>
-<script src="settings.js?v=20261219a"></script>
-<script src="ct-sync.js?v=20261219a"></script>
-<script src="ct-history.js?v=20261219a"></script>
-<script src="errors.js?v=20261219a"></script>
-<script src="init.js?v=20261219a"></script>
+<script src="config.js?v=20261224a"></script>
+<script src="utils.js?v=20261224a"></script>
+<script src="schema.js?v=20261224a"></script>
+<script src="sync.js?v=20261224a"></script>
+<script src="periodlock.js?v=20261224a"></script>
+<script src="audit.js?v=20261224a"></script>
+<script src="versions.js?v=20261224a"></script>
+<script src="ledger.js?v=20261224a"></script>
+<script src="reports.js?v=20261224a"></script>
+<script src="trends.js?v=20261224a"></script>
+<script src="holiday-sync.js?v=20261224a"></script>
+<script src="epx.js?v=20261224a"></script>
+<script src="venmo.js?v=20261224a"></script>
+<script src="payouts.js?v=20261224a"></script>
+<script src="stripe-fee.js?v=20261224a"></script>
+<script src="xlsx.js?v=20261224a"></script>
+<script src="daily-sales.js?v=20261224a"></script>
+<script src="onestem.js?v=20261224a"></script>
+<script src="sales-mix.js?v=20261224a"></script>
+<script src="deposits.js?v=20261224a"></script>
+<script src="jurisdiction.js?v=20261224a"></script>
+<script src="import-trainer.js?v=20261224a"></script>
+<script src="reconcile.js?v=20261224a"></script>
+<script src="cost-tracker.js?v=20261224a"></script>
+<script src="colour-buying.js?v=20261224a"></script>
+<script src="settings.js?v=20261224a"></script>
+<script src="ct-sync.js?v=20261224a"></script>
+<script src="ct-history.js?v=20261224a"></script>
+<script src="errors.js?v=20261224a"></script>
+<script src="init.js?v=20261224a"></script>
 <script src="https://apis.google.com/js/api.js" onload="gapiLoaded()"></script>
 <script src="https://accounts.google.com/gsi/client" onload="gisLoaded()"></script>
 <script>

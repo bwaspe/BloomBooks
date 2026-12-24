@@ -468,6 +468,48 @@ th.sortable:hover { background: var(--border); }
 @keyframes spin { to { transform: rotate(360deg); } }
 .ct-invoice-history { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; margin-bottom: 22px; }
 
+/* REARRANGING THE COST DASHBOARD
+   While rearranging, every block collapses to a one-line bar: eleven blocks
+   stack to several screens, and dragging a 600px chart across that is not
+   something anyone would do twice. The bar is injected by ctRenderRearrangeBars
+   and hidden the rest of the time, so the page looks untouched when it is. */
+.ct-block-bar { display: none; }
+#ct-dash-stack.ct-rearranging > .ct-block > *:not(.ct-block-bar) { display: none !important; }
+#ct-dash-stack.ct-rearranging > .ct-block {
+  border: 1px dashed var(--border); border-radius: 8px;
+  background: var(--surface); margin-bottom: 8px;
+}
+#ct-dash-stack.ct-rearranging > .ct-block > .ct-block-bar {
+  display: flex; align-items: center; gap: 10px; padding: 9px 12px;
+  font-size: 0.8rem; color: var(--ink);
+}
+#ct-dash-stack.ct-rearranging > .ct-block.ct-dragging {
+  opacity: 0.65; border-style: solid; border-color: var(--blue);
+}
+.ct-block-name { font-weight: 500; }
+/* touch-action: none, or a touch drag scrolls the page instead of moving the
+   block -- the pointermove events simply stop arriving. */
+.ct-grip {
+  cursor: grab; touch-action: none; color: var(--mist);
+  font-size: 1rem; line-height: 1; letter-spacing: -2px; padding: 2px 4px;
+}
+.ct-block.ct-dragging .ct-grip { cursor: grabbing; }
+
+/* Sorting the invoice list. Buttons rather than table headers: the rows are
+   flex, not a table, so a header strip could not line up with them honestly. */
+.ct-sort-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  margin-bottom: 10px; font-size: 0.72rem; color: var(--mist); }
+.ct-sort-bar button {
+  font-size: 0.72rem; padding: 3px 9px; border-radius: 12px;
+  border: 1px solid var(--border); background: var(--surface);
+  color: var(--ink-soft); cursor: pointer; font-family: inherit;
+}
+.ct-sort-bar button:hover { border-color: var(--blue); color: var(--blue); }
+.ct-sort-bar button.on {
+  border-color: var(--blue); background: var(--blue-light);
+  color: var(--blue); font-weight: 500;
+}
+
 /* DAILY SALES GRID */
 /* Compact numeric cells: 31 rows x a pair of inputs per channel is a lot of
    chrome, so the inputs are borderless until focused. */
